@@ -1,5 +1,7 @@
 # dwf-mcp Measurement Cookbook — Index
 
+**Tool names:** recipes write tools as `scope.capture`; call them with an underscore, `scope_capture`.
+
 Map a measurement intent to a recipe. Each recipe lives in a domain resource file and has a stable ID (`<domain>:<slug>`).
 
 Resources: `dwf://cookbook/bench` · `dwf://cookbook/freq-domain` · `dwf://cookbook/time-domain` · `dwf://cookbook/protocols`
