@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import importlib.metadata
 import logging
 import os
@@ -84,6 +85,8 @@ class DwfMcpApp:
         self.device.workspace = self.artifacts.workspace
         self._tools: dict[str, Any] = {}
         self._tool_schemas: dict[str, dict[str, Any]] = {}
+        self._base_policy = device.policy
+        self._calls_in_flight = 0
         self._register_meta_tools()
         self.device.on_close = self._on_device_close
 
@@ -92,7 +95,8 @@ class DwfMcpApp:
 
     def _register_meta_tools(self) -> None:
         meta_schema = {"type": "object", "properties": {}}
-        open_schema = {
+        defaults = SafetyPolicy()
+        open_schema: dict[str, Any] = {
             "type": "object",
             "properties": {
                 "device_serial": {
@@ -111,7 +115,25 @@ class DwfMcpApp:
                     ),
                 },
                 "workspace_dir": {"type": "string"},
+                "supply_max_voltage_pos": {
+                    "type": "number", "default": defaults.supply_max_voltage_pos,
+                    "description": "Safety cap (V) for the positive supply and DIO levels.",
+                },
+                "supply_max_voltage_neg": {
+                    "type": "number", "default": defaults.supply_max_voltage_neg,
+                    "description": "Safety cap (V) for the negative supply, e.g. -5.",
+                },
+                "supply_max_current": {
+                    "type": "number", "default": defaults.supply_max_current,
+                    "description": "Safety cap (A) for supply current limits.",
+                },
+                "awg_max_amplitude": {
+                    "type": "number", "default": defaults.awg_max_amplitude,
+                    "description": "Safety cap (V) for AWG peak output: |offset| + amplitude.",
+                },
             },
+            # A misspelled safety cap must fail, not silently leave the default in place.
+            "additionalProperties": False,
         }
         for name, handler, schema in [
             ("waveforms.open", self._tool_open, open_schema),
@@ -179,6 +201,17 @@ class DwfMcpApp:
             handler = self._tools[name]
         except KeyError:
             raise ValueError(f"unknown tool {name!r}") from None
+        # Idle-close first: require_open() below stamps activity, which would hide
+        # the idle time. Armed only for a positive timeout, and never while another
+        # call is running or a background capture still holds data. Uses the full close path so that
+        # outputs are switched off, not just the handle dropped.
+        if (
+            self.device.idle_timeout_s > 0
+            and self.device.idle_expired
+            and self._calls_in_flight == 0
+            and not any(i.has_open_session() for i in self.instruments.values())
+        ):
+            await self._tool_close()
         # Detect a closed/unplugged/idle-expired device before dispatching an
         # instrument tool, so it returns a clean DwfDeviceLost instead of a raw
         # backend error. is_open probes the live link; on loss DwfDevice clears
@@ -190,15 +223,11 @@ class DwfMcpApp:
             except DwfDeviceLost as exc:
                 self._reset_after_device_lost()
                 return self._error_payload(exc)
-        # Automatic idle reaping between tool calls is armed only for a positive
-        # timeout; idle_timeout_s <= 0 disables auto-close (an explicit
-        # device.tick_idle() still evaluates the configured timeout directly).
-        if self.device.idle_timeout_s > 0:
-            self.device.tick_idle()
         # Give every live instrument a chance to reap idle/background state (e.g.
         # orphan sniff sessions) regardless of which tool was called.
         for instrument in list(self.instruments.values()):
             instrument.tick_idle()
+        self._calls_in_flight += 1
         try:
             result = await handler(on_record_chunk=on_record_chunk, **args)
             return cast(dict[str, Any], result)
@@ -216,6 +245,11 @@ class DwfMcpApp:
                     DwfDeviceLost("device lost during operation (unplug or communication failure)")
                 )
             raise
+        finally:
+            self._calls_in_flight -= 1
+            # A call that outlasts the timeout is activity, not idle time.
+            if name not in _LIFECYCLE_TOOLS and self.device.is_open:
+                self.device.mark_activity()
 
     def _reset_after_device_lost(self) -> None:
         """Drop server-side instrument state after the device disappears. The
@@ -242,6 +276,12 @@ class DwfMcpApp:
             return self._error_payload(ValueError(
                 f"unknown device_config {requested_config!r}; expected one of {CONFIG_STRATEGIES}"
             ))
+        policy_fields = {
+            f: kwargs.pop(f) for f in [
+                "supply_max_voltage_pos", "supply_max_voltage_neg", "supply_max_current",
+                "awg_max_amplitude", "require_explicit_enable",
+            ] if f in kwargs
+        }
         if self.device.is_open:
             current_serial = self.device._info.serial if self.device._info else None
             if requested_serial not in (None, current_serial):
@@ -258,14 +298,13 @@ class DwfMcpApp:
                 return self._error_payload(DwfDeviceLost(
                     "a device is already open; close it before changing device_config"
                 ))
-        policy_fields = {
-            f: kwargs.pop(f) for f in [
-                "supply_max_voltage_pos", "supply_max_voltage_neg", "supply_max_current",
-                "awg_max_amplitude", "require_explicit_enable",
-            ] if f in kwargs
-        }
-        if policy_fields:
-            self.device.policy = SafetyPolicy(**policy_fields)
+            if any(getattr(self.device.policy, f) != v for f, v in policy_fields.items()):
+                return self._error_payload(SafetyViolation(
+                    "a device is already open; close it before changing safety limits"
+                ))
+        else:
+            # Always rebuild, so limits from an earlier session never carry over.
+            self.device.policy = dataclasses.replace(self._base_policy, **policy_fields)
         workspace_dir = kwargs.pop("workspace_dir", None)
         if workspace_dir:
             self.device.workspace = Path(workspace_dir)

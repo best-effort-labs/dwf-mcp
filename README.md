@@ -314,7 +314,7 @@ The waveform loops indefinitely until `awg.stop` or `waveforms.close`. The playb
 
 ### 8. Idle timeout (auto-release hardware)
 
-The server tracks `_last_activity` per tool call and closes the device after `idle_timeout_s` (default 10 min). The next `call_tool` invocation returns `{"error": {"type": "DwfDeviceLost", ...}}`. The LLM can re-`waveforms.open` to recover.
+If more than 10 minutes pass between tool calls, the next call switches off the supply, AWG and patterns, closes the device, and returns `{"error": {"type": "DwfDeviceLost", ...}}`. The LLM can re-`waveforms.open` to recover. The check runs only when a call arrives, so outputs stay on until then; it is not a watchdog. A recording that has not been collected yet is never closed.
 
 ## Documentation
 

@@ -82,6 +82,10 @@ def test_scan_returns_acked_addresses(i2c: I2C) -> None:
     result = i2c.scan()
     assert result["found"] == [0x20, 0x50]
     assert result["count"] == 2
+    calls = i2c.device.backend.i2c_calls  # type: ignore[attr-defined]
+    probes = [args for name, args in calls if name == "write"]
+    assert [p["address"] for p in probes] == list(range(0x08, 0x78))
+    assert all(p["data"] == b"" for p in probes), "scan must not send data bytes to devices"
 
 
 def test_release_clears_pins(i2c: I2C) -> None:

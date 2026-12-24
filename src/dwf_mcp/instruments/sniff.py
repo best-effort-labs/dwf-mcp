@@ -944,6 +944,9 @@ class Sniff(Instrument):
             "summary": {},
         }
 
+    def has_open_session(self) -> bool:
+        return bool(self._spi_sessions or self._async_sessions)
+
     def release(self) -> None:
         self.device.allocator.release("sniff_i2c")
         self.device.allocator.release("sniff_uart")

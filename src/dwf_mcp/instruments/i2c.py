@@ -138,7 +138,8 @@ class I2C(Instrument):
         self._require_configured()
         found: list[int] = []
         for addr in range(0x08, 0x78):
-            nak = self.device.backend.i2c_write_one(address=addr, byte=0)
+            # Address-only probe: a data byte would change state on simple devices.
+            nak = self.device.backend.i2c_write(address=addr, data=b"")
             if nak == 0:
                 found.append(addr)
         return {"found": found, "count": len(found)}

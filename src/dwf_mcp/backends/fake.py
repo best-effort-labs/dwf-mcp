@@ -415,10 +415,6 @@ class FakeBackend(DwfBackend):
         }))
         return self._i2c_reads.get(address, b"")[:read_length]
 
-    def i2c_write_one(self, address: int, byte: int) -> int:
-        self.i2c_calls.append(("write_one", {"address": address, "byte": byte}))
-        return 0 if self._i2c_acks.get(address, False) else 1
-
     # Test helpers
     def set_i2c_acks(self, acks: dict[int, bool]) -> None:
         self._i2c_acks = dict(acks)

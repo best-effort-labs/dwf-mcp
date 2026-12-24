@@ -67,6 +67,9 @@ class AWG(Instrument):
         self.device = device
         self.artifacts = artifacts
         self._amplitude: dict[int, float] = {}
+        # Last offset written per channel. Outlives a switch to upload_custom,
+        # which leaves the hardware offset untouched.
+        self._offset: dict[int, float] = {}
         self._configured_channels: _Set[int] = set()
         self._running_channels: _Set[int] = set()
 
@@ -87,11 +90,15 @@ class AWG(Instrument):
             )
         self.device.validate_channel(channel, "awg")
         pin = _CHANNEL_TO_PIN[channel]
+        # The SDK's DC function outputs the offset alone and ignores amplitude.
+        peak_amplitude = 0.0 if function == "DC" else amplitude_v
         # Reconfiguring a running channel applies the new amplitude to live
         # hardware, so gate it like start() before any hardware write. Idle
         # channels stay ungated (the gate fires at start).
         if channel in self._running_channels:
-            self.device.gate_output("awg_start", channel=channel, amplitude=amplitude_v)
+            self.device.gate_output(
+                "awg_start", channel=channel, amplitude=peak_amplitude, offset=offset_v
+            )
         prior_channels = _Set(self._configured_channels)
         prior_amplitude = self._amplitude.get(channel)
         new_pins = sorted(_CHANNEL_TO_PIN[c] for c in (prior_channels | {channel}))
@@ -115,12 +122,16 @@ class AWG(Instrument):
                 self.device.allocator.claim("awg", prior_pins)
             else:
                 self.device.allocator.release("awg")
+            # Some of the new values may already be in hardware, so gate the next
+            # start on the worse of old and new.
             if prior_amplitude is not None:
-                self._amplitude[channel] = prior_amplitude
+                self._amplitude[channel] = max(prior_amplitude, amplitude_v)
+            self._offset[channel] = max(self._offset.get(channel, 0.0), offset_v, key=abs)
             self._configured_channels = prior_channels
             raise
         self._configured_channels.add(channel)
-        self._amplitude[channel] = amplitude_v
+        self._amplitude[channel] = peak_amplitude
+        self._offset[channel] = offset_v
         return {"configured": True, "channel": channel, "pin": pin}
 
     def upload_custom(
@@ -149,7 +160,10 @@ class AWG(Instrument):
         # Re-uploading to a running channel applies the new amplitude to live
         # hardware — gate it like start() before any hardware write.
         if channel in self._running_channels:
-            self.device.gate_output("awg_start", channel=channel, amplitude=amplitude_v)
+            self.device.gate_output(
+                "awg_start", channel=channel, amplitude=amplitude_v,
+                offset=self._offset.get(channel, 0.0),
+            )
         pin = _CHANNEL_TO_PIN[channel]
         prior_channels = _Set(self._configured_channels)
         new_pins = sorted(_CHANNEL_TO_PIN[c] for c in (prior_channels | {channel}))
@@ -164,6 +178,8 @@ class AWG(Instrument):
                 self.device.allocator.claim("awg", prior_pins)
             else:
                 self.device.allocator.release("awg")
+            if channel in self._amplitude:
+                self._amplitude[channel] = max(self._amplitude[channel], amplitude_v)
             raise
         self._configured_channels.add(channel)
         self._amplitude[channel] = amplitude_v
@@ -177,7 +193,8 @@ class AWG(Instrument):
                 f"{channel} before start"
             )
         self.device.gate_output(
-            "awg_start", channel=channel, amplitude=self._amplitude.get(channel, 0.0)
+            "awg_start", channel=channel, amplitude=self._amplitude.get(channel, 0.0),
+            offset=self._offset.get(channel, 0.0),
         )
         self.device.backend.awg_start(channel=channel)
         self._running_channels.add(channel)
@@ -196,4 +213,5 @@ class AWG(Instrument):
         self.device.allocator.release("awg")
         self._configured_channels.clear()
         self._amplitude.clear()
+        self._offset.clear()
         self._running_channels.clear()

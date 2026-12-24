@@ -179,10 +179,14 @@ class DwfDevice:
     def mark_activity(self) -> None:
         self._last_activity = time.monotonic()
 
-    def tick_idle(self) -> None:
+    @property
+    def idle_expired(self) -> bool:
         if self._info is None or self._last_activity is None:
-            return
-        if time.monotonic() - self._last_activity >= self.idle_timeout_s:
+            return False
+        return time.monotonic() - self._last_activity >= self.idle_timeout_s
+
+    def tick_idle(self) -> None:
+        if self.idle_expired:
             self.close()
 
     def gate_output(self, kind: str, **params: Any) -> None:
@@ -228,7 +232,12 @@ class DwfDevice:
                 raise SafetyViolation(
                     f"awg_start requires numeric amplitude, got {type(amplitude).__name__}"
                 )
-            self.policy.check_awg_amplitude(float(amplitude))
+            offset = params.get("offset")
+            if not isinstance(offset, int | float):
+                raise SafetyViolation(
+                    f"awg_start requires numeric offset, got {type(offset).__name__}"
+                )
+            self.policy.check_awg_amplitude(float(amplitude), float(offset))
         elif kind in ("pattern_start", "dio_set", "dio_voltage"):
             v = params.get("voltage", self.current_dio_voltage)
             self.policy.check_dio_voltage(float(v))

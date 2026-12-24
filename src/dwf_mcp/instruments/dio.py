@@ -82,6 +82,14 @@ class DIO(Instrument):
             self.device.validate_output_pin(pin)
         else:
             self.device.validate_pin(pin)
+            # Release the driver now; "out" is staged until set() supplies a level.
+            assert self.device.inventory is not None  # guaranteed by validate_pin
+            bit = self.device.inventory.subsystem_bit(pin, "digitalio")
+            self.device.allocator.claim("dio", [pin])
+            try:
+                self.device.backend.dio_set_direction(bit_idx=bit, output=False)
+            finally:
+                self.device.allocator.release("dio")
         self._directions[pin] = direction
         return {"pin": pin, "direction": direction}
 
@@ -101,8 +109,9 @@ class DIO(Instrument):
             # before touching hardware. The finally below releases the claim if the
             # gate rejects.
             self.device.gate_output("dio_set", pin=pin, state=int(state))
-            self.device.backend.dio_set_direction(bit_idx=bit, output=True)
+            # Level first: enabling first would briefly drive the stale output level.
             self.device.backend.dio_set(bit_idx=bit, state=bool(state))
+            self.device.backend.dio_set_direction(bit_idx=bit, output=True)
         finally:
             self.device.allocator.release("dio")
         return {"pin": pin, "state": state}

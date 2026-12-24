@@ -34,10 +34,13 @@ class SafetyPolicy:
                 f"{self.supply_max_current} A"
             )
 
-    def check_awg_amplitude(self, amplitude: float) -> None:
-        if amplitude > self.awg_max_amplitude:
+    def check_awg_amplitude(self, amplitude: float, offset: float = 0.0) -> None:
+        """The cap bounds the peak output voltage, so the offset counts toward it."""
+        peak = abs(offset) + amplitude
+        if peak > self.awg_max_amplitude + 1e-9:  # 1.1 + 2.2 must not trip a 3.3 V cap
             raise SafetyViolation(
-                f"AWG amplitude {amplitude} V exceeds policy cap "
+                f"AWG peak {peak} V (amplitude {amplitude} V, offset {offset} V) exceeds "
+                f"policy cap "
                 f"{self.awg_max_amplitude} V"
             )
 

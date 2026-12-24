@@ -200,7 +200,8 @@ def run_sweep(
         # Gate once for the whole sweep: amplitude is constant across all points, so
         # one authorization covers every per-point awg_start (which call the backend
         # directly to avoid per-frequency gate/log overhead during a long sweep).
-        device.gate_output("awg_start", channel=drive, amplitude=cfg["amplitude_v"])
+        device.gate_output("awg_start", channel=drive, amplitude=cfg["amplitude_v"],
+                           offset=0.0)
         # Clear any trigger left configured by a prior scope use: the sweep free-runs
         # each capture (settle, then arm), so a stale edge trigger would stall
         # acquisition until the auto-timeout or capture at a trigger-dependent phase.

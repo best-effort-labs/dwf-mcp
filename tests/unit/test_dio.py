@@ -141,3 +141,21 @@ def test_dio_native_pin_set_read_roundtrip(dd_dio: DIO) -> None:
 def test_dio_set_rejects_input_only_din(dd_dio: DIO) -> None:
     with pytest.raises(ValueError, match="input-only"):
         dd_dio.set_direction("din5", "out")
+
+
+def test_set_writes_level_before_enabling_the_driver(dio: DIO) -> None:
+    """Enabling first would drive the stale (low) level and glitch an active-low line."""
+    dio.set_direction(pin="dio3", direction="out")
+    dio.set(pin="dio3", state=1)
+    calls = [name for name, _ in dio.device.backend.dio_calls]  # type: ignore[attr-defined]
+    assert calls == ["set", "set_direction"]
+
+
+def test_set_direction_in_releases_the_pin(dio: DIO) -> None:
+    dio.set_direction(pin="dio3", direction="out")
+    dio.set(pin="dio3", state=1)
+    dio.set_direction(pin="dio3", direction="in")
+    assert dio.device.backend.dio_calls[-1] == (  # type: ignore[attr-defined]
+        "set_direction", {"bit_idx": 3, "output": False}
+    )
+    assert dio.device.allocator.claimed_pins() == {}

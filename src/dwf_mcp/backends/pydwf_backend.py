@@ -457,9 +457,6 @@ class PydwfBackend(DwfBackend):
         _nak, rx = self._i2c.writeRead(address << 1, list(write_data), read_length)
         return bytes(rx)
 
-    def i2c_write_one(self, address: int, byte: int) -> int:
-        return int(self._i2c.writeOne(address << 1, byte))
-
     def i2c_spy_start(self) -> None:
         self._i2c.spyStart()
 

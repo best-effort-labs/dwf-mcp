@@ -17,7 +17,7 @@ tools: [waveforms.open, waveforms.status, waveforms.list_pins]
 
 **Tools + sequence:**
 
-1. `waveforms.open` — enumerate and open the device; optionally pass `device_serial` to pick a specific unit, `idle_timeout_s` to tune the auto-close window, and safety-policy kwargs (`supply_max_voltage_pos`, `awg_max_amplitude_v`, etc.) to bound what can be driven. Returns the device serial, model, firmware version, and the hardware capability caps (buffer max, sample-rate max). Those caps feed `spectrum.configure` / `bode.configure` buffer sizing.
+1. `waveforms.open` — enumerate and open the device; optionally pass `device_serial` to pick a specific unit, and safety caps (`supply_max_voltage_pos`, `supply_max_voltage_neg`, `supply_max_current`, `awg_max_amplitude`) to bound what can be driven. Caps are fixed until `waveforms.close` and return to their defaults on the next open. Returns the device serial, model, firmware version, and the hardware capability caps (buffer max, sample-rate max). Those caps feed `spectrum.configure` / `bode.configure` buffer sizing.
 2. `waveforms.list_pins` — list every physical pin (DIO0…DIO15, W1/W2 AWG outputs, CH1/CH2 scope inputs, VPos/VNeg supply rails), the current allocator owner for each, and the device-level resource groups. Use this to discover valid pin identifiers, check for conflicts before a multi-instrument setup, and understand what is already claimed.
 3. `waveforms.status` — query open/closed state and idle-timeout countdown without touching hardware. Useful to confirm the device is still open before a long tool sequence.
 

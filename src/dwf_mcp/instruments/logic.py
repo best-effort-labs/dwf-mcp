@@ -481,6 +481,9 @@ class Logic(Instrument):
             "artifact_error": artifact_error,
         }
 
+    def has_open_session(self) -> bool:
+        return bool(self._sessions)
+
     def release(self) -> None:
         for session in list(self._sessions.values()):
             if session.task is not None:

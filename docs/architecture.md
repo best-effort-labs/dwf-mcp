@@ -32,13 +32,15 @@ The app holds the `DwfDevice`, the instrument registry, the lazily-instantiated
 instrument instances, and the tool dispatch table. `call_tool(name, args)`:
 
 1. Resolves `<instrument>.<tool>` to a handler.
-2. For non-lifecycle tools, calls `device.require_open()` — so a closed,
+2. If the idle timeout has passed and no background capture is open, closes the
+   device through the same path as `waveforms.close`.
+3. For non-lifecycle tools, calls `device.require_open()` — so a closed,
    idle-expired, or never-opened device returns a clean `DwfDeviceLost` instead
    of a raw backend error. The lifecycle tools (`waveforms.open`,
    `waveforms.close`, `waveforms.status`) run regardless of device state.
-3. Runs the device idle ticker and gives every live instrument a `tick_idle()`
+4. Gives every live instrument a `tick_idle()`
    to reap background state (e.g. orphan sniff sessions).
-4. Dispatches, then maps known exceptions
+5. Dispatches, then maps known exceptions
    (`SafetyViolation`, `PinAllocationError`, `DwfDeviceLost`,
    `InstrumentNotConfigured`) to `{"error": {type, message, details}}` result
    dicts. On `DwfDeviceLost` it also clears the instrument cache so a re-open
@@ -53,12 +55,13 @@ auto-derived — adding a method + schema entry exposes a new MCP tool.
 
 One device per server instance. `DwfDevice` is a thin session wrapper:
 
-- **Lazy open.** `waveforms.open(workspace_dir?, idle_timeout_s?, device_serial?,
+- **Lazy open.** `waveforms.open(workspace_dir?, device_serial?, device_config?,
   <safety policy kwargs>)` enumerates and opens the first AD3 (or a matching
   serial). Re-open is idempotent. Workspace defaults to an OS temp dir.
-- **Idle close.** Every tool call stamps activity; `tick_idle()` closes the
-  handle after `idle_timeout_s` (default 600 s) of inactivity, releasing all
-  hardware. The next call re-opens transparently via `require_open`.
+- **Idle close.** Every tool call stamps activity. The first call after
+  `idle_timeout_s` (default 600 s) of inactivity stops outputs, closes the device
+  and returns `DwfDeviceLost`; call `waveforms.open` again. There is no background
+  timer, so outputs stay on until that call. An uncollected capture blocks it.
 - **Explicit close.** `waveforms.close()` releases the handle and clears all
   instrument + allocator state.
 - **`require_open()`** raises `DwfDeviceLost` when `is_open` is false.
@@ -155,7 +158,7 @@ changing limits requires close + reopen, with no escape hatch. Fields:
 |-------|--------|
 | `supply_max_voltage_pos` / `supply_max_voltage_neg` | programmable rails |
 | `supply_max_current` | rail current limit |
-| `awg_max_amplitude` | AWG output amplitude |
+| `awg_max_amplitude` | AWG peak output: \|offset\| + amplitude |
 | `pattern_voltage` | fixed-3.3 V DIO/pattern rail |
 | `require_explicit_enable` | outputs never auto-energize |
 

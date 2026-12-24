@@ -141,9 +141,6 @@ class DwfBackend(ABC):
     def i2c_write_read(self, address: int, write_data: bytes, read_length: int) -> bytes:
         raise NotImplementedError
 
-    def i2c_write_one(self, address: int, byte: int) -> int:
-        raise NotImplementedError
-
     # AWG (AnalogOut) — added in stage 3a.
     def awg_configure(
         self, channel: int, function: str, freq_hz: float,
