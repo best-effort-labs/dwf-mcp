@@ -1,5 +1,7 @@
 # dwf-mcp
 
+<!-- mcp-name: io.github.best-effort-labs/dwf-mcp -->
+
 **Drive a real electronics bench by conversation.**
 
 An [MCP](https://modelcontextprotocol.io) server that exposes the [Digilent WaveForms SDK](https://digilent.com/reference/test-and-measurement/waveforms/waveforms-sdk/start) to LLM agents. It turns an Analog Discovery (and compatible Digilent instruments) into a tool surface a conversational model can actually wield — oscilloscope, arbitrary waveform generator, programmable supply, logic analyzer, **spectrum / Bode / impedance analyzers**, protocol masters, live bus sniffers, and post-process decoders — behind one stable, safety-gated API.
@@ -34,13 +36,39 @@ Hardware-test auto-wiring uses a [Jumperless V5](https://github.com/Architeuthis
 
 ## Install
 
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and the Digilent WaveForms runtime, which provides `libdwf`:
+
+- **macOS:** `brew install --cask waveforms`
+- **Linux:** see [below](#linux)
+
+Then add the server to your MCP client. `uvx` fetches and runs it, so there is nothing to clone.
+
+**Claude Code**
+
 ```bash
-git clone <repo>
-cd dwf-mcp
-pip install -e ".[vcd,dev]"
+claude mcp add dwf -- uvx --from git+https://github.com/best-effort-labs/dwf-mcp dwf-mcp
 ```
 
-Requires the WaveForms runtime (which provides `libdwf`) and Python 3.11+. macOS: `brew install --cask digilent-waveforms`. Linux: see below.
+**Claude Desktop** (`claude_desktop_config.json`) and **Cursor** (`~/.cursor/mcp.json`)
+
+Quit Claude Desktop before editing its config, or your change may not be kept. Set `command` to the full path that `which uvx` prints: on macOS, desktop apps often can't find a bare `uvx`.
+
+```json
+{
+  "mcpServers": {
+    "dwf": {
+      "command": "/Users/you/.local/bin/uvx",
+      "args": ["--from", "git+https://github.com/best-effort-labs/dwf-mcp", "dwf-mcp"],
+      "env": {"DWF_WORKSPACE": "/absolute/path/for/captures"}
+    }
+  }
+}
+```
+
+- The server exposes 75 tools. If your client warns about too many, turn off the groups you don't need.
+- To browse the tools without hardware, add `"DWF_BACKEND": "fake"` to `env`. It is a test double, so its readings are not meaningful.
+
+Then ask your agent to open the device and measure something. The server's instructions point it at the cookbook.
 
 ### Linux
 
@@ -56,39 +84,19 @@ sudo apt install ./digilent.adept.runtime_*.deb ./digilent.waveforms_*.deb
 - `libdwf.so` comes from the WaveForms package (`pydwf` is a ctypes wrapper around it, no compiled code of its own); the Adept Runtime provides the USB plumbing and the udev rules that make the AD3 accessible without root.
 - The `mkdir` line is the only headless accommodation needed — without it the package lands half-configured (`iF` in `dpkg -l`) and `apt` reports an error.
 
-If using a Jumperless V5 for hardware-test auto-wiring:
-
-- Add yourself to `dialout` for `/dev/ttyACM*` access: `sudo usermod -aG dialout $USER` (takes effect at next login).
-- **Minimal/cloud kernels lack `cdc_acm`.** Ubuntu cloud images ship the `virtual` kernel flavor, which omits USB serial drivers entirely — the Jumperless enumerates on the bus but no `/dev/ttyACM*` nodes ever appear, with nothing in dmesg to say why. Fix: `sudo apt install linux-modules-extra-$(uname -r)`.
-- Port discovery needs no changes: Linux exposes per-interface product strings (e.g. `ttyACM2` → "Jumperless V5 - JL Micropython REPL"), so the sorted-port-order assumption from macOS holds.
-
-### Deploying in a VM (QEMU / KVM / Proxmox)
-
-Verified on Proxmox 8 with both devices USB-passed-through. Hard-won notes:
-
-- **The CPU model must expose x86-64-v2.** NumPy ≥ 2 aborts on import under the default `qemu64`/`kvm64` model (`NumPy was built with baseline optimizations: (X86_V2) but your machine doesn't support...`). On Proxmox set `cpu: host`.
-- Pass devices by vendor:product — AD3 = `1443:7003` (Digilent's own VID, not FTDI), Jumperless V5 = `1d50:acab` — with `usb3=1` on the AD3 entry. USB config changes only apply on a full VM stop/start, not a guest-initiated reboot.
-- **The AD3's host-side USB link must not be SuperSpeed.** Through some paths (observed with a fiber-optic USB extender) the AD3 links at USB 3.0, and QEMU's emulated xHCI then silently black-holes bulk transfers: device *enumeration still succeeds* (descriptor reads only), but `FDwfDeviceOpen` blocks forever with a completely clean guest dmesg. Plugged directly into a host port the link comes up Hi-Speed (480M) and everything works. Corollary: a successful `enumerateDevices()` does not prove the passthrough is healthy — verify `open()` too.
-- After a hung open, the AD3 can wedge and vanish from the guest until physically unplugged and replugged.
-- Emulated-USB latency spikes can occasionally overflow streaming-capture buffers: a one-off nonzero `lost_samples` failure in the hardware suite (e.g. `logic.record` at 1 MHz) is more likely flake than regression in a VM — rerun before debugging.
-
-## Run
-
-```bash
-dwf-mcp
-```
-
-Speaks MCP over stdio. Configure your LLM client (Claude Desktop, Claude Code, etc.) to launch it as a tool server. On first contact, point the agent at `dwf://cookbook/index` — the server's MCP instructions already do this.
+Running in a VM? See [VM setup](https://github.com/best-effort-labs/dwf-mcp/blob/main/docs/troubleshooting.md#vms-qemu--kvm--proxmox).
 
 ### Environment variables
 
 | Var | Default | Effect |
 |-----|---------|--------|
 | `DWF_BACKEND` | `pydwf` | Backend implementation. Set to `fake` for testing without hardware. |
-| `DWF_WORKSPACE` | (cwd) | Workspace directory. Capture artifacts (`.npz`, `.parquet`, `.vcd`) are written under `<workspace>/captures/`. If unset, falls back to the current working directory — useful to pin to `/tmp/dwf` when launched from an MCP client that has an arbitrary cwd. |
+| `DWF_WORKSPACE` | (cwd) | Workspace directory. Capture artifacts (`.npz`, `.parquet`, `.vcd`) are written under `<workspace>/captures/`. If unset, falls back to the current working directory, or a temp directory if that is read-only — useful to pin to `/tmp/dwf` when launched from an MCP client that has an arbitrary cwd. |
 | `DWF_ENABLE_VCD` | (autodetect) | Set to `1` to force VCD output writer on (requires `pip install dwf-mcp[vcd]`), `0` to disable. Default: enabled if `pyvcd` importable. |
 
 ## Tool surface (75 tools)
+
+Names are grouped with a dot here and in the docs. Clients see an underscore: `scope.capture` is called as `scope_capture`.
 
 | Group | Tools |
 |---|---|
@@ -113,27 +121,27 @@ Every output-driving call (`supply.enable`, `awg.start`, `pattern.start`) routes
 
 ```jsonc
 // 1. Open the device, set a low supply voltage cap so we can't fry anything.
-{"name": "waveforms.open", "arguments": {"supply_max_voltage_pos": 3.3}}
+{"name": "waveforms_open", "arguments": {"supply_max_voltage_pos": 3.3}}
 
 // 2. Bring up a 3.3V rail and drive a 1 kHz square wave on AWG W1.
-{"name": "supply.set", "arguments": {"channel": "vpos", "voltage": 3.3}}
-{"name": "supply.enable", "arguments": {"channel": "vpos"}}
-{"name": "awg.configure", "arguments": {
+{"name": "supply_set", "arguments": {"channel": "vpos", "voltage": 3.3}}
+{"name": "supply_enable", "arguments": {"channel": "vpos"}}
+{"name": "awg_configure", "arguments": {
   "channel": 1, "function": "Square", "frequency_hz": 1000,
   "amplitude_v": 1.5, "offset_v": 1.5
 }}
-{"name": "awg.start", "arguments": {"channel": 1}}
+{"name": "awg_start", "arguments": {"channel": 1}}
 
 // 3. Configure scope CH1 (range/rate/buffer live on configure), set trigger, capture.
-{"name": "scope.configure", "arguments": {
+{"name": "scope_configure", "arguments": {
   "channels": [1], "range_v": 5.0, "offset_v": 1.5, "coupling": "DC",
   "sample_rate_hz": 1e6, "buffer_size": 8192
 }}
-{"name": "scope.set_trigger", "arguments": {
+{"name": "scope_set_trigger", "arguments": {
   "source": "detector_analog_in", "channel": 1,
   "level_v": 1.65, "condition": "Rising"
 }}
-{"name": "scope.capture", "arguments": {"output_path": "/tmp/square_capture.npz"}}
+{"name": "scope_capture", "arguments": {"output_path": "/tmp/square_capture.npz"}}
 // → {"path": "/tmp/square_capture.npz",
 //    "sidecar_path": "/tmp/square_capture.json", "summary": {...}}
 ```
@@ -145,15 +153,15 @@ The LLM can then load the npz and reason about the waveform, or call further too
 `bode` and `impedance` sweep the AWG and ratiometrically capture two scope channels; `spectrum` does a single-channel FFT instead. For a Bode plot, drive the filter input from W1, watch the input on CH1 (reference) and the output on CH2 (DUT).
 
 ```jsonc
-{"name": "waveforms.open", "arguments": {}}
+{"name": "waveforms_open", "arguments": {}}
 
 // Sweep 100 Hz → 100 kHz, 50 log-spaced points; CH1 = filter in, CH2 = filter out.
-{"name": "bode.configure", "arguments": {
+{"name": "bode_configure", "arguments": {
   "start_hz": 100, "stop_hz": 100000, "points": 50, "spacing": "log",
   "drive_channel": 1, "ref_channel": 1, "dut_channel": 2,
   "amplitude_v": 1.0
 }}
-{"name": "bode.measure", "arguments": {}}
+{"name": "bode_measure", "arguments": {}}
 // → {"path": ".../bode_<id>.npz", "sidecar_path": ".../bode_<id>.json",
 //    "summary": {"point_count": 50, "gain_db_min": ..., "gain_db_max": ..., ...}}
 ```
@@ -165,23 +173,23 @@ The npz carries gain (dB) and phase (deg) per frequency; the agent reads off the
 `sniff.i2c_start/stop` (observe-mode) uses DigitalIn, while `i2c.scan/write/read` use the protocol engine — they don't conflict on the same wires.
 
 ```jsonc
-{"name": "waveforms.open", "arguments": {}}
+{"name": "waveforms_open", "arguments": {}}
 
 // Start observing the bus on DIO0/DIO1 with a 5s ceiling.
-{"name": "sniff.i2c_start", "arguments": {
+{"name": "sniff_i2c_start", "arguments": {
   "sda_pin": "dio0", "scl_pin": "dio1",
   "clock_hz": 100000, "max_duration_s": 5.0
 }}
 // → {"sniff_id": "..."}
 
 // Meanwhile, fire an active master scan on the SAME wires.
-{"name": "i2c.configure", "arguments": {
+{"name": "i2c_configure", "arguments": {
   "sda_pin": "dio0", "scl_pin": "dio1", "clock_hz": 100000
 }}
-{"name": "i2c.scan", "arguments": {}}
+{"name": "i2c_scan", "arguments": {}}
 
 // Stop the sniff, get back the decoded transactions.
-{"name": "sniff.i2c_stop", "arguments": {"sniff_id": "..."}}
+{"name": "sniff_i2c_stop", "arguments": {"sniff_id": "..."}}
 // → {"artifact_path": "...parquet", "count": 128, "summary": {...}, ...}
 ```
 
@@ -190,16 +198,16 @@ The npz carries gain (dB) and phase (deg) per frequency; the agent reads off the
 The four protocol masters (`i2c`, `spi`, `uart`, `can`) wrap the AD3's protocol engines so the LLM can talk to real chips without bit-banging. SPI shown here; the others follow the same `configure` → `transfer/write/read` shape.
 
 ```jsonc
-{"name": "waveforms.open", "arguments": {}}
+{"name": "waveforms_open", "arguments": {}}
 
 // Pin out the bus. With MISO tied to MOSI on the breadboard, transfer() loops bytes back.
-{"name": "spi.configure", "arguments": {
+{"name": "spi_configure", "arguments": {
   "clk_pin": "dio0", "mosi_pin": "dio1", "miso_pin": "dio1", "cs_pin": "dio2",
-  "frequency_hz": 1_000_000, "mode": 0, "bit_order": "msb"
+  "frequency_hz": 1000000, "mode": 0, "bit_order": "msb"
 }}
 
 // Drive CS low, clock out 4 bytes, capture 4 bytes from MISO, drive CS high.
-{"name": "spi.transfer", "arguments": {"data": [0xAB, 0xCD, 0xEF, 0x12], "assert_cs": true}}
+{"name": "spi_transfer", "arguments": {"data": [171, 205, 239, 18], "assert_cs": true}}
 // → {"sent": [171, 205, 239, 18], "received": [171, 205, 239, 18]}
 ```
 
@@ -210,22 +218,22 @@ For asymmetric reads (write-then-read with a turnaround), use `spi.write` + `spi
 By default each `sniff.*_start` enforces a 32 MB raw-sample ceiling via `check_memory_cap` — at AD3 sample rates a multi-second capture saturates quickly. Pass `stream_decode: true` to feed chunks through the protocol decoder during capture instead of buffering raw samples. The 32 MB cap is skipped (max duration is the only remaining bound).
 
 ```jsonc
-{"name": "waveforms.open", "arguments": {}}
+{"name": "waveforms_open", "arguments": {}}
 
 // 60-second I2C capture — without stream_decode this would be rejected by the cap.
-{"name": "sniff.i2c_start", "arguments": {
+{"name": "sniff_i2c_start", "arguments": {
   "sda_pin": "dio0", "scl_pin": "dio1",
-  "clock_hz": 400_000, "max_duration_s": 60.0,
+  "clock_hz": 400000, "max_duration_s": 60.0,
   "stream_decode": true
 }}
 // → {"sniff_id": "..."}
 
 // While the capture runs, status reports incremental progress.
-{"name": "sniff.i2c_status", "arguments": {"sniff_id": "..."}}
-// → {"done": false, "samples_received": 6_200_000, "lost_samples": 0}
+{"name": "sniff_i2c_status", "arguments": {"sniff_id": "..."}}
+// → {"done": false, "samples_received": 6200000, "lost_samples": 0}
 
 // Stop. Transactions were decoded live, so the stop result is ready immediately.
-{"name": "sniff.i2c_stop", "arguments": {"sniff_id": "..."}}
+{"name": "sniff_i2c_stop", "arguments": {"sniff_id": "..."}}
 // → {"artifact_path": "...parquet", "count": 1147, "lost_samples": 0, "summary": {...}, ...}
 ```
 
@@ -236,16 +244,15 @@ If the decoder can't keep up with the chunk rate (rare for I2C/UART at typical r
 `logic.record_start/stop` produces a raw DIO npz; the `decoder.*` tools then run software state machines over it. You can decode the same capture as multiple protocols, decide on parameters after seeing the data, etc.
 
 ```jsonc
-{"name": "logic.configure", "arguments": {
+{"name": "logic_record_start", "arguments": {
   "pins": ["dio0", "dio1", "dio2", "dio3"],
-  "sample_rate_hz": 10e6, "buffer_size": 16384
+  "sample_rate_hz": 10e6, "duration_s": 2.0
 }}
-{"name": "logic.record_start", "arguments": {"duration_s": 2.0}}
 // ... wait for done via record_status ...
-{"name": "logic.record_stop", "arguments": {"record_id": "..."}}
+{"name": "logic_record_stop", "arguments": {"record_id": "..."}}
 // → {"artifact_path": "/workspace/logic_<id>.npz", ...}
 
-{"name": "decoder.spi", "arguments": {
+{"name": "decoder_spi", "arguments": {
   "capture_path": "/workspace/logic_<id>.npz",
   "clk_pin": "dio0", "mosi_pin": "dio1", "miso_pin": "dio2", "cs_pin": "dio3",
   "mode": 0, "bit_order": "msb"
@@ -282,7 +289,7 @@ sigrok-cli -I binary:numchannels=4:samplerate=10000000 -i /tmp/cap.bin \
 `awg.configure` covers the built-in functions (Sine/Square/Triangle/RampUp/RampDown/DC/Noise). For anything else — recorded data, a custom envelope, a PWM-encoded message — use `awg.upload_custom`. Samples come from a `.npy` file on the server's filesystem, must be 1-D, and must be in the range [-1.0, 1.0] (they're scaled by `amplitude_v` at upload time).
 
 ```jsonc
-{"name": "waveforms.open", "arguments": {}}
+{"name": "waveforms_open", "arguments": {}}
 
 // Author the waveform offline (numpy, Python, ...) and save to disk as 1-D float64:
 //   import numpy as np
@@ -290,17 +297,17 @@ sigrok-cli -I binary:numchannels=4:samplerate=10000000 -i /tmp/cap.bin \
 //   samples = np.sin(2*np.pi*5*t) * np.exp(-3*t)   // 5 Hz damped sine
 //   np.save("/tmp/damped_sine.npy", samples.astype(np.float64))
 
-{"name": "awg.upload_custom", "arguments": {
+{"name": "awg_upload_custom", "arguments": {
   "channel": 1,
   "samples_npy_path": "/tmp/damped_sine.npy",
   "amplitude_v": 2.0
 }}
 // → {"uploaded": true, "channel": 1, "n_samples": 4096}
 
-{"name": "awg.start", "arguments": {"channel": 1}}
+{"name": "awg_start", "arguments": {"channel": 1}}
 // W1 now plays the damped sine, peak ±2.0 V.
 
-{"name": "awg.stop", "arguments": {"channel": 1}}
+{"name": "awg_stop", "arguments": {"channel": 1}}
 ```
 
 The waveform loops indefinitely until `awg.stop` or `waveforms.close`. The playback frequency depends on the AD3's hardware sample clock; configure that separately via `awg.configure` if you need a specific repetition rate.
@@ -323,8 +330,8 @@ The server tracks `_last_activity` per tool call and closes the device after `id
 
   The source lives at `src/dwf_mcp/cookbook/`. The server's MCP `instructions` point agents at `dwf://cookbook/index` before they call any measurement tool.
 
-- [docs/architecture.md](docs/architecture.md) — layered design, safety model, pin allocator, streaming/record, observe-mode sniff, backend contract. For developers extending the server and agents needing a deeper mental model.
-- [docs/troubleshooting.md](docs/troubleshooting.md) — known limitations (including device unplug), Linux/VM hardware-setup gotchas, safety-policy behavior, the sniff memory cap, and a common-error table.
+- [docs/architecture.md](https://github.com/best-effort-labs/dwf-mcp/blob/main/docs/architecture.md) — layered design, safety model, pin allocator, streaming/record, observe-mode sniff, backend contract. For developers extending the server and agents needing a deeper mental model.
+- [docs/troubleshooting.md](https://github.com/best-effort-labs/dwf-mcp/blob/main/docs/troubleshooting.md) — known limitations (including device unplug), Linux/VM hardware-setup gotchas, safety-policy behavior, the sniff memory cap, and a common-error table.
 
 ## Architecture
 
@@ -341,8 +348,10 @@ Three layers:
 ## Testing
 
 ```bash
-pytest -m 'not hardware'           # 619 tests, no hardware (fake backend)
-pytest -m hardware                 # 46 tests, requires a Digilent device (+ Jumperless V5 for wired protocol/sniff tests)
+git clone https://github.com/best-effort-labs/dwf-mcp.git && cd dwf-mcp
+pip install -e ".[vcd,dev]"
+pytest -m 'not hardware'           # no hardware (fake backend)
+pytest -m hardware                 # requires a Digilent device (+ Jumperless V5 for wired protocol/sniff tests)
 ruff check src/ tests/
 mypy src/
 ```

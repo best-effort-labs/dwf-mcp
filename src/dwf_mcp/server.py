@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import logging
 import os
+import tempfile
 from pathlib import Path
 from typing import Any, cast
 
@@ -318,7 +320,8 @@ _SERVER_INSTRUCTIONS = (
     "protocol engines, and a spectrum/bode/impedance analyzer trio). Before any "
     "measurement, read resource `dwf://cookbook/index` to pick the tool + settings + "
     "wiring; hardware gotchas (settle-before-arm, stale first read, grounding) are in "
-    "`dwf://cookbook/bench`."
+    "`dwf://cookbook/bench`. The cookbook writes tools as `scope.capture`; call them "
+    "as `scope_capture`."
 )
 
 _COOKBOOK_URI_PREFIX = "dwf://cookbook/"
@@ -367,6 +370,9 @@ def build_app(
 ) -> DwfMcpApp:
     backend_name = backend_name or os.environ.get("DWF_BACKEND", "pydwf")
     workspace = workspace or os.environ.get("DWF_WORKSPACE")
+    if not workspace and not os.access(".", os.W_OK):
+        # Desktop clients may launch servers from "/", where captures/ can't be created.
+        workspace = tempfile.mkdtemp(prefix="dwf-")
     backend = _build_backend(backend_name)
     allocator = PinAllocator()  # resource groups configured at device open
     device = DwfDevice(
@@ -417,23 +423,33 @@ def build_server(app: DwfMcpApp) -> Any:
     from mcp import types  # imported lazily
     from mcp.server import Server
 
-    server: Server = Server("dwf-mcp", instructions=_SERVER_INSTRUCTIONS)
+    try:
+        version = importlib.metadata.version("dwf-mcp")
+    except importlib.metadata.PackageNotFoundError:  # running from a source tree
+        version = "unknown"
+    server: Server = Server("dwf-mcp", version=version, instructions=_SERVER_INSTRUCTIONS)
 
     from dwf_mcp.tool_descriptions import TOOL_DESCRIPTIONS
+
+    # Claude Desktop rejects the whole server if any tool name contains a dot, so
+    # clients see `scope_capture` for the internal `scope.capture`.
+    wire_names = {name.replace(".", "_"): name for name in app._tools}  # noqa: SLF001
 
     @server.list_tools()  # type: ignore[no-untyped-call,untyped-decorator]
     async def _list_tools() -> list[types.Tool]:
         return [
             types.Tool(
-                name=name,
+                name=wire_name,
                 description=TOOL_DESCRIPTIONS.get(name, ""),
                 inputSchema=app._tool_schemas[name],  # noqa: SLF001
             )
-            for name in app._tools  # noqa: SLF001
+            for wire_name, name in wire_names.items()
         ]
 
     @server.call_tool()  # type: ignore[untyped-decorator]
     async def _call_tool(name: str, arguments: dict[str, Any]) -> Any:
+        if name not in wire_names:
+            raise ValueError(f"unknown tool {name!r}")
         mcp_session = server.request_context.session
 
         async def on_chunk(record_id: str, chunk: Any) -> None:
@@ -451,7 +467,7 @@ def build_server(app: DwfMcpApp) -> Any:
                 }),
             )
 
-        return await app.call_tool(name, arguments, on_record_chunk=on_chunk)
+        return await app.call_tool(wire_names[name], arguments, on_record_chunk=on_chunk)
 
     _cb_list, _cb_read = cookbook_resource_handlers()
 
