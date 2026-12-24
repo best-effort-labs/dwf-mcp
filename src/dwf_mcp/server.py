@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import logging
 import os
 import tempfile
@@ -422,7 +423,11 @@ def build_server(app: DwfMcpApp) -> Any:
     from mcp import types  # imported lazily
     from mcp.server import Server
 
-    server: Server = Server("dwf-mcp", instructions=_SERVER_INSTRUCTIONS)
+    try:
+        version = importlib.metadata.version("dwf-mcp")
+    except importlib.metadata.PackageNotFoundError:  # running from a source tree
+        version = "unknown"
+    server: Server = Server("dwf-mcp", version=version, instructions=_SERVER_INSTRUCTIONS)
 
     from dwf_mcp.tool_descriptions import TOOL_DESCRIPTIONS
 

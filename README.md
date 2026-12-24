@@ -51,11 +51,13 @@ claude mcp add dwf -- uvx --from git+https://github.com/best-effort-labs/dwf-mcp
 
 **Claude Desktop** (`claude_desktop_config.json`) and **Cursor** (`~/.cursor/mcp.json`)
 
+Quit Claude Desktop before editing its config, or your change may not be kept. Set `command` to the full path that `which uvx` prints: on macOS, desktop apps often can't find a bare `uvx`.
+
 ```json
 {
   "mcpServers": {
     "dwf": {
-      "command": "uvx",
+      "command": "/Users/you/.local/bin/uvx",
       "args": ["--from", "git+https://github.com/best-effort-labs/dwf-mcp", "dwf-mcp"],
       "env": {"DWF_WORKSPACE": "/absolute/path/for/captures"}
     }
@@ -63,7 +65,6 @@ claude mcp add dwf -- uvx --from git+https://github.com/best-effort-labs/dwf-mcp
 }
 ```
 
-- If a desktop client can't find `uvx`, use its full path (`which uvx`).
 - The server exposes 75 tools. If your client warns about too many, turn off the groups you don't need.
 - To browse the tools without hardware, add `"DWF_BACKEND": "fake"` to `env`. It is a test double, so its readings are not meaningful.
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.metadata
 import re
 
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -40,3 +41,16 @@ def test_build_app_starts_from_an_unwritable_directory(tmp_path, monkeypatch):
     assert app.device.workspace.is_absolute()
     assert not list(tmp_path.iterdir())
     assert (app.device.workspace / "captures").is_dir()
+
+
+def test_server_reports_its_own_version(monkeypatch):
+    app = build_app(backend_name="fake")
+    options = build_server(app).create_initialization_options()
+    assert options.server_version == importlib.metadata.version("dwf-mcp")
+
+    def not_installed(_name):
+        raise importlib.metadata.PackageNotFoundError
+
+    monkeypatch.setattr(importlib.metadata, "version", not_installed)
+    options = build_server(app).create_initialization_options()
+    assert options.server_version == "unknown"
