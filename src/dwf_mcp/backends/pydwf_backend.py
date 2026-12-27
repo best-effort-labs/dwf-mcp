@@ -816,8 +816,6 @@ class PydwfBackend(DwfBackend):
     def logic_record_configure(
         self, pin_mask: int, sample_rate_hz: float, duration_s: float
     ) -> None:
-        import time
-
         from pydwf import DwfAcquisitionMode
         din = self._digital_in
         din.reset()  # an I2C transfer leaves a trigger that never fires
@@ -831,9 +829,14 @@ class PydwfBackend(DwfBackend):
         self._logic_sample_bits = sample_bits
         din.acquisitionModeSet(DwfAcquisitionMode.Record)
         # DigitalIn has no recordLengthSet; stop is controlled by deadline in logic_record_status.
-        self._logic_record_deadline: float | None = time.monotonic() + duration_s
+        self._logic_record_duration_s = duration_s
 
     def logic_record_arm(self) -> None:
+        import time
+
+        self._logic_record_deadline: float | None = (
+            time.monotonic() + self._logic_record_duration_s
+        )
         self._digital_in.configure(False, True)
 
     def logic_record_status(self) -> tuple[int, int, int]:

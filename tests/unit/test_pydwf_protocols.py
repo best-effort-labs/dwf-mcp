@@ -99,3 +99,16 @@ def test_captures_clear_what_i2c_left_in_the_input_engine() -> None:
     backend.logic_record_configure(pin_mask=1, sample_rate_hz=1e6, duration_s=1)
     names = [name for name, _ in din.calls if name in ("reset", "dividerSet")]
     assert names == ["reset", "dividerSet"] * 2
+
+
+def test_recording_time_starts_when_armed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opening the output file between the two must not shorten the recording."""
+    now = [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    backend = PydwfBackend()
+    backend._device = SimpleNamespace(  # noqa: SLF001
+        digitalIn=Engine(internalClockInfo=[100e6]))
+    backend.logic_record_configure(pin_mask=1, sample_rate_hz=1e6, duration_s=1)
+    now[0] = 105.0
+    backend.logic_record_arm()
+    assert backend._logic_record_deadline == 106.0  # noqa: SLF001

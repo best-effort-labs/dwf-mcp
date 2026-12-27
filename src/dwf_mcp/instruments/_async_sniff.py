@@ -117,7 +117,7 @@ def start_observe_session(
     their configuration without threading separate state.
 
     ``decoder.init`` gets the rate the device really uses, before anything is captured,
-    so a rate too low to decode is refused here rather than after the capture.
+    so a rate too low to decode or too high to store is refused here.
 
     With ``stream_decode``, ``on_chunk_sync`` is installed so that the live
     capture loop feeds each chunk through ``decoder.feed(...)`` and appends the
@@ -133,6 +133,8 @@ def start_observe_session(
         )
         sample_rate_hz = device.backend.logic_sample_rate_get()
         meta["sample_rate_hz"] = sample_rate_hz
+        if not stream_decode:
+            check_memory_cap(sample_rate_hz, max_duration_s, n_pins=pin_mask.bit_count())
         decoder.init(sample_rate_hz=sample_rate_hz, **decoder_config)
         device.backend.logic_record_arm()
     except Exception:

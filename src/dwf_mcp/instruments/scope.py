@@ -161,6 +161,8 @@ class Scope(Instrument):
                 buffer_size=buffer_size,
                 mode="Single",
             )
+            # The device rounds the rate to a whole clock divider.
+            sample_rate_hz = self.device.backend.scope_sample_rate_get()
         except Exception:
             self.device.allocator.release("scope")
             raise
@@ -169,12 +171,11 @@ class Scope(Instrument):
             "range_v": range_v,
             "offset_v": offset_v,
             "coupling": coupling,
-            # The device rounds the rate to a whole clock divider.
-            "sample_rate_hz": self.device.backend.scope_sample_rate_get(),
+            "sample_rate_hz": sample_rate_hz,
             "buffer_size": buffer_size,
         }
         self._mode = "buffer"
-        return {"configured": True, "sample_rate_hz": self._config["sample_rate_hz"]}
+        return {"configured": True, "sample_rate_hz": sample_rate_hz}
 
     def set_trigger(
         self,

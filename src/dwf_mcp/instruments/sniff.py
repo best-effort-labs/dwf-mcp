@@ -13,7 +13,6 @@ from dwf_mcp.device import DwfDevice
 from dwf_mcp.instrument import Instrument
 from dwf_mcp.instruments._async_sniff import (
     _AsyncSniffSession,
-    check_memory_cap,
     reap_completed_sessions,
     start_observe_session,
     stream_observe_session,
@@ -491,8 +490,6 @@ class Sniff(Instrument):
         pins = [p for p in [clk_pin, mosi_pin, miso_pin, cs_pin] if p is not None]
         for p in pins:
             self.device.validate_pin(p)
-        if not stream_decode:
-            check_memory_cap(sample_rate_hz, max_duration_s, n_pins=len(pins))
         pin_mask = sum(1 << _dio_index(p) for p in pins)
 
         sniff_id = str(uuid.uuid4())
@@ -608,8 +605,6 @@ class Sniff(Instrument):
             raise ValueError(
                 f"I2C decode requires >=4x oversampling, got {rate / float(clock_hz):.1f}x"
             )
-        if not stream_decode:
-            check_memory_cap(rate, max_duration_s, n_pins=2)
 
         sniff_id = str(uuid.uuid4())
         allocator_key = f"sniff_i2c_{sniff_id}"
@@ -722,8 +717,6 @@ class Sniff(Instrument):
             raise ValueError(
                 f"UART decode requires >=4x oversampling, got {rate / float(baud):.1f}x"
             )
-        if not stream_decode:
-            check_memory_cap(rate, max_duration_s, n_pins=1)
 
         sniff_id = str(uuid.uuid4())
         allocator_key = f"sniff_uart_{sniff_id}"
@@ -837,8 +830,6 @@ class Sniff(Instrument):
             raise ValueError(
                 f"CAN decode requires >=8x oversampling, got {rate / float(bitrate):.1f}x"
             )
-        if not stream_decode:
-            check_memory_cap(rate, max_duration_s, n_pins=1)
 
         sniff_id = str(uuid.uuid4())
         allocator_key = f"sniff_can_{sniff_id}"

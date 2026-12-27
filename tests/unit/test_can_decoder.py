@@ -343,3 +343,13 @@ def test_decode_frames_at_the_minimum_gap(ack: int) -> None:
         samples, {"rx": 0}, sample_rate_hz=2_000_000.0, bitrate=100_000)
     assert [f.frame_id for f in frames] == [0x100 + i for i in range(5)]
     assert not any(f.error for f in frames)
+
+
+def test_error_flag_after_a_frame_is_not_a_frame() -> None:
+    """A node that rejects a frame sends 6 dominant bits, then 8 recessive ones."""
+    first = _stuff(_can_bits(0x123, b"\x11"))[:-7] + [0] * 6 + [1] * 8 + [1] * 3
+    bits = first + _stuff(_can_bits(0x1C8, b"\x22"))
+    samples = _samples_from_bits(bits, bitrate=100_000, sample_rate_hz=2_000_000.0)
+    frames = CanDecoder().decode(
+        samples, {"rx": 0}, sample_rate_hz=2_000_000.0, bitrate=100_000)
+    assert [f.frame_id for f in frames] == [0x123, 0x1C8]

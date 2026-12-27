@@ -143,6 +143,10 @@ class Logic(Instrument):
         sample_rate_hz: float,
         buffer_size: int,
     ) -> dict[str, Any]:
+        if self._sessions:
+            raise RuntimeError(
+                "logic is in record mode — call logic.record_stop() before reconfiguring"
+            )
         for pin in pins:
             self.device.validate_pin(pin)
         self.device.validate_logic_rate(sample_rate_hz)
@@ -155,17 +159,17 @@ class Logic(Instrument):
                 sample_rate_hz=sample_rate_hz,
                 buffer_size=buffer_size,
             )
+            # The device rounds the rate to a whole clock divider.
+            sample_rate_hz = self.device.backend.logic_sample_rate_get()
         except Exception:
             self.device.allocator.release("logic")
             raise
         self._config = {
             "pins": list(pins),
-            # The device rounds the rate to a whole clock divider.
-            "sample_rate_hz": self.device.backend.logic_sample_rate_get(),
+            "sample_rate_hz": sample_rate_hz,
             "buffer_size": buffer_size,
         }
-        return {"configured": True, "pins": pins,
-                "sample_rate_hz": self._config["sample_rate_hz"]}
+        return {"configured": True, "pins": pins, "sample_rate_hz": sample_rate_hz}
 
     def set_trigger(
         self,
@@ -298,6 +302,7 @@ class Logic(Instrument):
                 f"for {sorted(self._sessions)} first"
             )
         self.device.allocator.claim("logic", ["digital_in"] + pins)
+        self._config = None  # recording replaces the buffered setup in the hardware
         vcd_w: vcd_writer.VcdStreamWriter | None = None
         vcd_path: str | None = None
         try:

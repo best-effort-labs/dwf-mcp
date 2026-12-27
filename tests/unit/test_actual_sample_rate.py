@@ -84,3 +84,42 @@ async def test_sniffer_refuses_an_actual_rate_too_low_to_decode(
         await app.call_tool("sniff.uart_start", {
             "rx_pin": "dio0", "baud": 9600, "max_duration_s": 0.01})
     assert not app.device.allocator.claimed_instruments()
+
+
+async def test_configure_does_not_interrupt_a_recording(app: DwfMcpApp) -> None:
+    buffered = {"pins": ["dio0"], "sample_rate_hz": 1e6, "buffer_size": 64}
+    await app.call_tool("logic.configure", buffered)
+    started = await app.call_tool("logic.record_start", {
+        "pins": ["dio0"], "sample_rate_hz": 1e6, "duration_s": 0.01})
+    with pytest.raises(RuntimeError, match="record"):
+        await app.call_tool("logic.configure", buffered)
+    await app.call_tool("logic.record_stop", {"record_id": started["record_id"]})
+    # The recording replaced the buffered setup in the hardware.
+    refused = await app.call_tool("logic.capture", {})
+    assert refused["error"]["type"] == "InstrumentNotConfigured"
+
+
+async def test_memory_cap_uses_the_actual_rate(
+    app: DwfMcpApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app.device.backend, "logic_sample_rate_get", lambda: 100e6)
+    with pytest.raises(ValueError, match="cap"):
+        await app.call_tool("sniff.uart_start", {
+            "rx_pin": "dio0", "baud": 1_000_000, "sample_rate_hz": 51e6,
+            "max_duration_s": 0.03})
+    assert not app.device.allocator.claimed_instruments()
+
+
+@pytest.mark.parametrize(("name", "what"), [
+    ("logic", {"pins": ["dio0"]}), ("scope", {"channels": [1], "range_v": 5})])
+async def test_failed_rate_readback_frees_the_pins(
+    app: DwfMcpApp, monkeypatch: pytest.MonkeyPatch, name: str, what: dict
+) -> None:
+    def fail() -> float:
+        raise RuntimeError("readback failed")
+
+    monkeypatch.setattr(app.device.backend, f"{name}_sample_rate_get", fail)
+    with pytest.raises(RuntimeError):
+        await app.call_tool(f"{name}.configure", {
+            **what, "sample_rate_hz": 1e6, "buffer_size": 64})
+    assert not app.device.allocator.claimed_instruments()
