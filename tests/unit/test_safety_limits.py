@@ -451,6 +451,13 @@ async def test_watchdog_logs_only_outputs_that_were_on(app, monkeypatch):
     async with app.lifespan(None):
         await app.call_tool("waveforms.open", {})
         await app.call_tool("dio.read", {"pin": "dio0"})
+        await app.call_tool("pattern.configure", {
+            "pin": "dio5", "function": "Clock", "frequency_hz": 1000, "duty": 0.5,
+            "idle_state": "low",
+        })
+        await app.call_tool("pattern.start", {"pin": "dio5"})
+        assert app.instruments["pattern"].is_driving()
+        await app.call_tool("pattern.stop", {"pin": "dio5"})
         await app.call_tool("supply.set", {"channel": "vpos", "voltage": 2})
         await app.call_tool("dio.set_direction", {"pin": "dio1", "direction": "out"})
         await app.call_tool("dio.set", {"pin": "dio1", "state": 1})
@@ -469,3 +476,11 @@ async def test_watchdog_logs_only_outputs_that_were_on(app, monkeypatch):
                (app.device.workspace / "dwf-safety.log").read_text().splitlines()]
     names = [e["params"]["instrument"] for e in entries if e["kind"] == "output_timeout"]
     assert names == ["dio", "uart"]
+
+
+async def test_receive_only_uart_is_not_driving(app):
+    await app.call_tool("waveforms.open", {})
+    await app.call_tool("uart.configure", {"rx_pin": "dio0", "baud_rate": 9600})
+    assert not app.instruments["uart"].is_driving()
+    await app.call_tool("uart.configure", {"tx_pin": "dio0", "baud_rate": 9600})
+    assert app.instruments["uart"].is_driving()

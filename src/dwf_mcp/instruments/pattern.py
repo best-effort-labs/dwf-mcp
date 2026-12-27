@@ -44,6 +44,7 @@ class Pattern(Instrument):
         self.device = device
         self.artifacts = artifacts
         self._configured_pins: _Set[str] = set()
+        self._running_pins: _Set[str] = set()
 
     def configure(
         self,
@@ -93,6 +94,8 @@ class Pattern(Instrument):
         self.device.gate_output("pattern_start", pin=pin, voltage=self.device.current_dio_voltage)
         assert self.device.inventory is not None  # guaranteed by validate_pin (device is open)
         bit_idx = self.device.inventory.subsystem_bit(pin, "digitalout")
+        # Treat an ambiguous SDK start failure as potentially running.
+        self._running_pins.add(pin)
         self.device.backend.pattern_start(bit_idx=bit_idx)
         return {"started": True, "pin": pin}
 
@@ -101,10 +104,11 @@ class Pattern(Instrument):
         assert self.device.inventory is not None  # guaranteed by validate_pin (device is open)
         bit_idx = self.device.inventory.subsystem_bit(pin, "digitalout")
         self.device.backend.pattern_stop(bit_idx=bit_idx)
+        self._running_pins.discard(pin)
         return {"stopped": True, "pin": pin}
 
     def is_driving(self) -> bool:
-        return bool(self._configured_pins)
+        return bool(self._running_pins)
 
     def release(self) -> None:
         with contextlib.ExitStack() as stops:
