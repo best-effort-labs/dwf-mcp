@@ -71,7 +71,10 @@ One device per server instance. `DwfDevice` is a thin session wrapper:
   An instrument call then returns `DwfDeviceLost`. On reopen, omitted limits
   retain the stricter of the last session and the server defaults.
 - **Output watchdog.** During the MCP server lifespan, `DWF_OUTPUT_TIMEOUT_S`
-  defaults to the idle timeout. Zero disables this timer. After inactivity it
+  defaults to the idle timeout and sets both this timer and the idle close. Zero
+  disables both. `waveforms.keep_alive(duration_s)` holds both off until a deadline,
+  up to `DWF_MAX_LEASE_S`. It is one lease for the whole bench, so a signal's
+  hold cannot outlast the supply's. After inactivity it
   stops AWG and supply outputs, releases pattern and DIO drivers, and resets
   protocol engines, logging each as `output_timeout`. A running recording counts
   as activity; finished recordings remain collectible. The timer waits for

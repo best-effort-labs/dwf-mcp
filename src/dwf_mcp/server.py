@@ -7,7 +7,6 @@ import logging
 import math
 import os
 import tempfile
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -69,6 +68,13 @@ _BLOCKING_TOOLS = frozenset({
 _OUTPUT_INSTRUMENTS = ("awg", "pattern", "dio", "spi", "i2c", "uart", "can", "supply")
 
 
+def _env_seconds(name: str, default: float) -> float:
+    value = float(os.environ.get(name, default))
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be finite and non-negative")
+    return value
+
+
 def _build_backend(name: str) -> DwfBackend:
     if name == "fake":
         return FakeBackend()
@@ -104,6 +110,7 @@ class DwfMcpApp:
         self._dispatch_lock = asyncio.Lock()
         self._busy_status: dict[str, Any] | None = None
         self._idle_policy: SafetyPolicy | None = None
+        self._max_lease_s = _env_seconds("DWF_MAX_LEASE_S", 4 * 3600)
         self._register_meta_tools()
         self.device.on_close = self._on_device_close
 
@@ -156,10 +163,22 @@ class DwfMcpApp:
             # A misspelled safety cap must fail, not silently leave the default in place.
             "additionalProperties": False,
         }
+        keep_alive_schema: dict[str, Any] = {
+            "type": "object",
+            "required": ["duration_s"],
+            "properties": {
+                "duration_s": {
+                    "type": "number", "minimum": 0, "maximum": self._max_lease_s,
+                    "description": "Seconds from now to hold outputs on; 0 ends the lease.",
+                },
+            },
+            "additionalProperties": False,
+        }
         for name, handler, schema in [
             ("waveforms.open", self._tool_open, open_schema),
             ("waveforms.close", self._tool_close, meta_schema),
             ("waveforms.status", self._tool_status, meta_schema),
+            ("waveforms.keep_alive", self._tool_keep_alive, keep_alive_schema),
             ("waveforms.list_pins", self._tool_list_pins, meta_schema),
         ]:
             self._tools[name] = self._wrap_meta_handler(handler)
@@ -223,7 +242,7 @@ class DwfMcpApp:
         # Status can report the pre-call snapshot without probing a busy SDK
         # handle or iterating claims that a worker may be updating.
         if name == "waveforms.status" and self._busy_status is not None:
-            return dict(self._busy_status)
+            return {**self._busy_status, "idle_remaining_s": self.device.idle_remaining_s}
         async with self._dispatch_lock:
             return await self._dispatch(name, args, on_record_chunk)
 
@@ -396,7 +415,7 @@ class DwfMcpApp:
                     self.device.mark_activity()
                     continue
                 last = self.device._last_activity
-                if last is None or last == disarmed_at or time.monotonic() - last < timeout:
+                if last is None or last == disarmed_at or not self.device.idle_expired:
                     continue
                 disarmed_at = last
                 for name in _OUTPUT_INSTRUMENTS:
@@ -413,9 +432,9 @@ class DwfMcpApp:
 
     @asynccontextmanager
     async def lifespan(self, server: Any) -> AsyncIterator[dict[str, Any]]:
-        timeout = float(os.environ.get("DWF_OUTPUT_TIMEOUT_S", self.device.idle_timeout_s))
-        if not math.isfinite(timeout) or timeout < 0:
-            raise ValueError("DWF_OUTPUT_TIMEOUT_S must be finite and non-negative")
+        timeout = _env_seconds("DWF_OUTPUT_TIMEOUT_S", self.device.idle_timeout_s)
+        # One setting for both, or the idle close would cut the power at its own default.
+        self.device.idle_timeout_s = timeout
         watchdog = asyncio.create_task(self.output_watchdog(timeout)) if timeout else None
         try:
             yield {}
@@ -429,6 +448,17 @@ class DwfMcpApp:
 
     async def _tool_status(self) -> dict[str, Any]:
         return self.device.status()
+
+    async def _tool_keep_alive(self, duration_s: float) -> dict[str, Any]:
+        if type(duration_s) not in (float, int) or not 0 <= duration_s <= self._max_lease_s:
+            raise SafetyViolation(
+                f"duration_s must be a number from 0 to {self._max_lease_s:g} (DWF_MAX_LEASE_S)"
+            )
+        self.device.set_lease(duration_s)
+        return {
+            "outputs_off_in_s": self.device.idle_remaining_s,
+            "max_duration_s": self._max_lease_s,
+        }
 
     async def _tool_list_pins(self) -> dict[str, Any]:
         info = self.device.require_open()
