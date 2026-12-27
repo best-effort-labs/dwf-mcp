@@ -30,6 +30,7 @@ tools: [waveforms.open, waveforms.status, waveforms.keep_alive, waveforms.list_p
 
 - Re-calling `waveforms.open` on an already-open device is idempotent — it returns the current session without reopening hardware. To force a clean restart, call `waveforms.close` first.
 - The output watchdog disarms idle outputs after 600 seconds by default (`DWF_OUTPUT_TIMEOUT_S`). A running recording counts as activity; a finished, uncollected one does not. After idle close, an instrument call returns `DwfDeviceLost`. Omitted caps on reopen retain the stricter of the previous and default limits. Recover by calling `waveforms.open` again — instrument state is cleared, so reconfigure before measuring.
+- If `failed_to_switch_off` in `waveforms.status` or `waveforms.close` lists an instrument, its pins may still be driven. The supply is tried last and is listed too if it fails, so a listed signal may be feeding an unpowered board: tell the user to disconnect it or unplug the device.
 - On the Digital Discovery (`devid 4`), `waveforms.list_pins` shows only digital pins — there are no analog-in/out entries. The analog instruments (`scope`, `awg`, `spectrum`, `bode`, `impedance`) are capability-gated out and will raise `InstrumentNotConfigured` if called.
 
 ***

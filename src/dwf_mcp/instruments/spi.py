@@ -86,6 +86,7 @@ class SPI(Instrument):
         cs_idx = _dio_index(cs_pin) if cs_pin else None
 
         self.device.gate_protocol("spi.configure", clk_pin, mosi_pin, cs_pin)
+        prior = self._claimed()
         self.device.allocator.claim("spi", ["spi_engine"] + pins)
         self._configured = False
         self._mosi_pin = None
@@ -98,9 +99,10 @@ class SPI(Instrument):
                 cs_polarity=cs_polarity, bit_order=bit_order,
             )
         except Exception:
-            self.device.allocator.release("spi")
+            self._undo_configure(self.device.backend.spi_reset, prior)
             raise
         self._configured = True
+        self._stuck = False
         self._mosi_pin = mosi_pin
         self._miso_pin = miso_pin
         self._cs_pin = cs_pin
@@ -152,10 +154,11 @@ class SPI(Instrument):
         return {"data": list(data), "data_hex": data.hex()}
 
     def release(self) -> None:
-        if self._configured:
+        if self._configured or self._stuck:
             self.device.backend.spi_reset()
         self.device.allocator.release("spi")
         self._configured = False
+        self._stuck = False
         self._mosi_pin = None
         self._miso_pin = None
         self._cs_pin = None

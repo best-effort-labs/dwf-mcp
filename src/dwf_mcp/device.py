@@ -275,6 +275,11 @@ class DwfDevice:
             rejected=False, reason="idle outputs switched off",
         )
 
+    def log_switch_off_failure(self, instrument: str, exc: Exception) -> None:
+        self._append_safety_log(
+            "switch_off_failed", {"instrument": instrument}, rejected=False, reason=str(exc)
+        )
+
     def _append_safety_log(
         self, kind: str, params: dict[str, Any], rejected: bool, reason: str | None
     ) -> None:

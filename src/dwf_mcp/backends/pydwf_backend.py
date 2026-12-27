@@ -581,10 +581,15 @@ class PydwfBackend(DwfBackend):
     def pattern_start(self, bit_idx: int) -> None:
         self._digital_out.configure(True)
 
+    def pattern_disable(self, bit_idx: int) -> None:
+        self._digital_out.enableSet(bit_idx, False)
+
     def pattern_stop(self, bit_idx: int) -> None:
         # configure(False) stops the global DigitalOut engine — all other running pins halt too.
-        self._digital_out.enableSet(bit_idx, False)
-        self._digital_out.configure(False)
+        try:
+            self._digital_out.enableSet(bit_idx, False)
+        finally:
+            self._digital_out.configure(False)
 
     # --- DIO (DigitalIO) ----------------------------------------------------
 

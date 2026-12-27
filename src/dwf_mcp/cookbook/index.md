@@ -39,7 +39,7 @@ One-liner per tool, sourced from `TOOL_DESCRIPTIONS` in `tool_descriptions.py`.
 |------|-------------|
 | `waveforms.open` | Open (connect to) a WaveForms device; must be called first — returns serial, model, firmware, and buffer/rate caps. |
 | `waveforms.close` | Close the currently-open device and release all hardware resources; call before swapping devices or at session end. |
-| `waveforms.status` | Return current device status (open/closed, serial, model, seconds until idle outputs switch off). |
+| `waveforms.status` | Return current device status (open/closed, serial, model, seconds until idle outputs switch off, and any outputs that failed to switch off). |
 | `waveforms.keep_alive` | Keep outputs, including the supply, on for duration_s seconds even with no tool calls; use before a long pause, such as waiting for the user while a board is powered. |
 | `waveforms.list_pins` | List the open device's physical pins, current allocator claims, resource groups, and limits; use to discover valid pin identifiers and check for conflicts. |
 | `awg.configure` | Configure an AWG channel with a standard waveform (Sine, Square, Triangle, DC, Noise, etc.) — call before awg.start. |

@@ -173,6 +173,10 @@ class DwfBackend(ABC):
     def pattern_start(self, bit_idx: int) -> None:
         raise NotImplementedError
 
+    def pattern_disable(self, bit_idx: int) -> None:
+        """Disable one pin without stopping the engine."""
+        raise NotImplementedError
+
     def pattern_stop(self, bit_idx: int) -> None:
         raise NotImplementedError
 

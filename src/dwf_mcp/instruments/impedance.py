@@ -13,8 +13,8 @@ import numpy as np
 from dwf_mcp.artifacts import ArtifactWriter, CaptureSummary
 from dwf_mcp.device import DwfDevice
 from dwf_mcp.impedance_dsp import impedance_point
-from dwf_mcp.instrument import Instrument, InstrumentNotConfigured
-from dwf_mcp.instruments._sweep import SweepPoint, run_sweep
+from dwf_mcp.instrument import InstrumentNotConfigured
+from dwf_mcp.instruments._sweep import SweepInstrument, SweepPoint, run_sweep
 from dwf_mcp.sweep_dsp import (
     QF_CLIPPED,
     QF_LOW_DRIVE,
@@ -63,7 +63,7 @@ _IMPEDANCE_COLUMNS = (
 )
 
 
-class Impedance(Instrument):
+class Impedance(SweepInstrument):
     name = "impedance"
     tools: ClassVar[dict[str, tuple[str, dict[str, Any]]]] = {
         "configure": ("configure", IMPEDANCE_CONFIGURE_SCHEMA),
@@ -234,5 +234,5 @@ class Impedance(Instrument):
         return {"path": res.path, "sidecar_path": res.sidecar_path, "summary": summary_extra}
 
     def release(self) -> None:
-        self.device.allocator.release("impedance")
+        self.disarm()
         self._config = None

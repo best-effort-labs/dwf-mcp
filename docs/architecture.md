@@ -209,6 +209,14 @@ constraints (shared clock domains, co-sampled analog channels) are encoded as
 DIO holds a claim on every driven pin until the driver is disabled. Reading
 the level leaves the driver and other claims intact.
 
+When an SDK call fails partway, the instrument undoes what it can. If the undo fails
+too, it keeps the pins claimed, reports `is_driving()`, and retries on timeout, on
+close, and before it next needs the hardware (protocol configure, `pattern.start`, a
+new sweep). A pin that is still being driven must never look free.
+If an output cannot be switched off on timeout or close, the others are still tried,
+supply last, and the instrument is listed in `failed_to_switch_off` by `waveforms.status` and `waveforms.close` and
+logged once as `switch_off_failed`.
+
 `claim_observe(...)` is the key to concurrent master + sniff: a passive observer
 (e.g. `sniff.spi_start`) can share the same wires as an exclusive writer (e.g.
 `i2c.configure`) without conflict, because it claims the pins in observe mode

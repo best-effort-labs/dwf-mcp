@@ -18,8 +18,8 @@ from dwf_mcp.bode_dsp import (
     detect_clip,
 )
 from dwf_mcp.device import DwfDevice
-from dwf_mcp.instrument import Instrument, InstrumentNotConfigured
-from dwf_mcp.instruments._sweep import SweepPoint, run_sweep
+from dwf_mcp.instrument import InstrumentNotConfigured
+from dwf_mcp.instruments._sweep import SweepInstrument, SweepPoint, run_sweep
 
 _SPACINGS = ["log", "linear"]
 
@@ -53,7 +53,7 @@ _BODE_COLUMNS = (
 )
 
 
-class Bode(Instrument):
+class Bode(SweepInstrument):
     name = "bode"
     tools: ClassVar[dict[str, tuple[str, dict[str, Any]]]] = {
         "configure": ("configure", BODE_CONFIGURE_SCHEMA),
@@ -215,5 +215,5 @@ class Bode(Instrument):
         return {"path": res.path, "sidecar_path": res.sidecar_path, "summary": summary_extra}
 
     def release(self) -> None:
-        self.device.allocator.release("bode")
+        self.disarm()
         self._config = None

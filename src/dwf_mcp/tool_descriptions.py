@@ -14,7 +14,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "waveforms.status": (
         "Return current device status (open/closed, serial, model, seconds until idle outputs "
-        "switch off)."
+        "switch off, and any outputs that failed to switch off)."
     ),
     "waveforms.keep_alive": (
         "Keep outputs, including the supply, on for duration_s seconds even with no tool calls; "
