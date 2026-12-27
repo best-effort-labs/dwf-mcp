@@ -7,7 +7,7 @@ import logging
 import math
 import os
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
@@ -65,7 +65,9 @@ _BLOCKING_TOOLS = frozenset({
     "logic.capture", "dmm.measure", "uart.read", "can.receive", "i2c.scan",
 })
 # Supply last: signals still driving an unpowered board feed current through its inputs.
-_OUTPUT_INSTRUMENTS = ("awg", "pattern", "dio", "spi", "i2c", "uart", "can", "supply")
+_OUTPUT_INSTRUMENTS = (
+    "awg", "bode", "impedance", "pattern", "dio", "spi", "i2c", "uart", "can", "supply",
+)
 
 
 def _env_seconds(name: str, default: float) -> float:
@@ -110,6 +112,7 @@ class DwfMcpApp:
         self._dispatch_lock = asyncio.Lock()
         self._busy_status: dict[str, Any] | None = None
         self._idle_policy: SafetyPolicy | None = None
+        self._failed_off: set[str] = set()  # outputs that would not switch off
         self._max_lease_s = _env_seconds("DWF_MAX_LEASE_S", 4 * 3600)
         self._register_meta_tools()
         self.device.on_close = self._on_device_close
@@ -246,6 +249,28 @@ class DwfMcpApp:
         async with self._dispatch_lock:
             return await self._dispatch(name, args, on_record_chunk)
 
+    def _check_output_engine(self, name: str, args: dict[str, Any]) -> None:
+        """Patterns and transmitting protocols share one output engine, and starting
+        either silently stops the other. Refuse instead."""
+        instrument, _, method = name.partition(".")
+        if name == "pattern.start":
+            for other in ("uart", "spi", "i2c", "can"):
+                if other in self.instruments and self.instruments[other].is_driving():
+                    raise PinAllocationError(
+                        f"{other} is using the digital output engine, and a pattern would "
+                        "stop it. Call waveforms.close to free the engine."
+                    )
+            return
+        transmits = instrument in ("spi", "i2c", "can") or (
+            instrument == "uart" and args.get("tx_pin")
+        )
+        pattern = self.instruments.get("pattern")
+        if method == "configure" and transmits and pattern and pattern.is_driving():
+            raise PinAllocationError(
+                f"a pattern is running, and {instrument} would stop it: they share the "
+                "digital output engine. Call pattern.stop on every running pin first."
+            )
+
     async def _dispatch(
         self, name: str, args: dict[str, Any], on_record_chunk: Any
     ) -> dict[str, Any]:
@@ -291,8 +316,9 @@ class DwfMcpApp:
         # orphan sniff sessions) regardless of which tool was called.
         for instrument in list(self.instruments.values()):
             instrument.tick_idle()
-        self._busy_status = {**self.device.status(), "busy": name}
+        self._busy_status = {**self._status(), "busy": name}
         try:
+            self._check_output_engine(name, args)
             result = await handler(on_record_chunk=on_record_chunk, **args)
             return cast(dict[str, Any], result)
         except tuple(_ERROR_TYPES.keys()) as exc:
@@ -378,6 +404,7 @@ class DwfMcpApp:
         if not already_open:
             self.device.policy = policy
             self._idle_policy = None
+            self._failed_off.clear()
         return {
             "policy": dataclasses.asdict(self.device.policy),
             "device": {
@@ -397,13 +424,34 @@ class DwfMcpApp:
         for name, instrument in sorted(
             self.instruments.items(), key=lambda item: item[0] == "supply"  # supply last
         ):
-            try:
-                instrument.release()
-            except Exception:
-                log.exception("Failed to release %s during close", name)
+            self._switch_off(name, instrument, instrument.release)
         self.instruments.clear()
         self.device.close()
+        if self._failed_off:
+            return {"closed": True, "failed_to_switch_off": sorted(self._failed_off)}
         return {"closed": True}
+
+    def _switch_off(self, name: str, instrument: Instrument, action: Callable[[], None]) -> bool:
+        """Run one release or disarm. A failure must not keep the other outputs on, so
+        it is reported in status and the safety log instead of raised."""
+        try:
+            action()
+        except Exception as exc:
+            if name not in self._failed_off:
+                log.exception("Failed to switch off %s", name)
+                if instrument.is_driving():
+                    self._failed_off.add(name)
+                    self.device.log_switch_off_failure(name, exc)
+            return False
+        self._failed_off.discard(name)
+        return True
+
+    def _status(self) -> dict[str, Any]:
+        # Drop any that a later call switched off. After a close there is nothing to ask.
+        self._failed_off -= {
+            name for name, i in self.instruments.items() if not i.is_driving()
+        }
+        return {**self.device.status(), "failed_to_switch_off": sorted(self._failed_off)}
 
     async def output_watchdog(self, timeout: float) -> None:
         """Disarm idle outputs. A finished, uncollected capture does not hold them on."""
@@ -420,15 +468,12 @@ class DwfMcpApp:
                 disarmed_at = last
                 for name in _OUTPUT_INSTRUMENTS:
                     if name in self.instruments:
-                        try:
-                            was_driving = self.instruments[name].is_driving()
-                            self.instruments[name].disarm()
-                            if was_driving:
-                                self.device.log_output_timeout(name, timeout)
-                        except Exception:
-                            # Retain ownership and retry on the next watchdog tick.
-                            disarmed_at = None
-                            log.exception("Watchdog failed to disarm %s", name)
+                        instrument = self.instruments[name]
+                        was_driving = instrument.is_driving()
+                        if not self._switch_off(name, instrument, instrument.disarm):
+                            disarmed_at = None  # retry on the next tick
+                        elif was_driving:
+                            self.device.log_output_timeout(name, timeout)
 
     @asynccontextmanager
     async def lifespan(self, server: Any) -> AsyncIterator[dict[str, Any]]:
@@ -447,7 +492,7 @@ class DwfMcpApp:
                     await self._tool_close()
 
     async def _tool_status(self) -> dict[str, Any]:
-        return self.device.status()
+        return self._status()
 
     async def _tool_keep_alive(self, duration_s: float) -> dict[str, Any]:
         if type(duration_s) not in (float, int) or not 0 <= duration_s <= self._max_lease_s:

@@ -77,6 +77,7 @@ class UART(Instrument):
 
         if tx_pin is not None:
             self.device.gate_protocol("uart.configure", tx_pin)
+        prior = self._claimed()
         self.device.allocator.claim("uart", ["uart_engine"] + pins)
         self._configured = False
         self._tx_pin = None
@@ -87,9 +88,10 @@ class UART(Instrument):
                 data_bits=data_bits, parity=parity, stop_bits=stop_bits,
             )
         except Exception:
-            self.device.allocator.release("uart")
+            self._undo_configure(self.device.backend.uart_reset, prior)
             raise
         self._configured = True
+        self._stuck = False
         self._tx_pin = tx_pin
         self._rx_pin = rx_pin
         return {
@@ -118,13 +120,15 @@ class UART(Instrument):
         return {"data": list(data), "data_hex": data.hex(), "parity_error": parity_error}
 
     def is_driving(self) -> bool:
-        return self._configured and self._tx_pin is not None
+        return self._stuck or (self._configured and self._tx_pin is not None)
 
     def release(self) -> None:
-        if self._configured:
+        if self._configured or self._stuck:
+            # If the reset fails, allow no more transfers: they would drive the pins again.
+            self._configured, self._stuck = False, True
             self.device.backend.uart_reset()
         self.device.allocator.release("uart")
-        self._configured = False
+        self._stuck = False
         self._tx_pin = None
         self._rx_pin = None
 

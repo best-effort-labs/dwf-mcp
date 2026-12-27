@@ -45,7 +45,10 @@ class _RecordingSpi:
 def backend_spi() -> tuple[PydwfBackend, _RecordingSpi]:
     backend = PydwfBackend()
     spi = _RecordingSpi()
-    backend._device = SimpleNamespace(protocol=SimpleNamespace(spi=spi))  # noqa: SLF001
+    backend._device = SimpleNamespace(  # noqa: SLF001
+        protocol=SimpleNamespace(spi=spi),
+        digitalOut=SimpleNamespace(enableSet=lambda bit, on: None),
+    )
     return backend, spi
 
 

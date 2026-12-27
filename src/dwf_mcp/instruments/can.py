@@ -63,6 +63,7 @@ class CAN(Instrument):
         tx_idx = _dio_index(tx_pin)
         rx_idx = _dio_index(rx_pin)
         self.device.gate_protocol("can.configure", tx_pin)
+        prior = self._claimed()
         self.device.allocator.claim("can", ["can_engine", tx_pin, rx_pin])
         self._configured = False
         try:
@@ -70,9 +71,10 @@ class CAN(Instrument):
                 tx_idx=tx_idx, rx_idx=rx_idx, bit_rate=bit_rate,
             )
         except Exception:
-            self.device.allocator.release("can")
+            self._undo_configure(self.device.backend.can_reset, prior)
             raise
         self._configured = True
+        self._stuck = False
         return {
             "configured": True,
             "tx_pin": tx_pin,
@@ -106,10 +108,12 @@ class CAN(Instrument):
         }
 
     def release(self) -> None:
-        if self._configured:
+        if self._configured or self._stuck:
+            # If the reset fails, allow no more transfers: they would drive the pins again.
+            self._configured, self._stuck = False, True
             self.device.backend.can_reset()
         self.device.allocator.release("can")
-        self._configured = False
+        self._stuck = False
 
     def _require_configured(self) -> None:
         if not self._configured:

@@ -39,7 +39,7 @@ One-liner per tool, sourced from `TOOL_DESCRIPTIONS` in `tool_descriptions.py`.
 |------|-------------|
 | `waveforms.open` | Open (connect to) a WaveForms device; must be called first — returns serial, model, firmware, and buffer/rate caps. |
 | `waveforms.close` | Close the currently-open device and release all hardware resources; call before swapping devices or at session end. |
-| `waveforms.status` | Return current device status (open/closed, serial, model, seconds until idle outputs switch off). |
+| `waveforms.status` | Return current device status (open/closed, serial, model, seconds until idle outputs switch off, and any outputs that failed to switch off). |
 | `waveforms.keep_alive` | Keep outputs, including the supply, on for duration_s seconds even with no tool calls; use before a long pause, such as waiting for the user while a board is powered. |
 | `waveforms.list_pins` | List the open device's physical pins, current allocator claims, resource groups, and limits; use to discover valid pin identifiers and check for conflicts. |
 | `awg.configure` | Configure an AWG channel with a standard waveform (Sine, Square, Triangle, DC, Noise, etc.) — call before awg.start. |
@@ -75,9 +75,9 @@ One-liner per tool, sourced from `TOOL_DESCRIPTIONS` in `tool_descriptions.py`.
 | `logic.record_status` | Poll the status of a running logic record by record_id; returns elapsed time, sample count, and whether it has finished. |
 | `logic.record_stop` | Stop a running logic record early and return the final artifact path and sample count; also cleans up completed sessions. |
 | `logic.set_trigger` | Set the logic analyzer trigger: source (none / detector / external), pin, edge condition, pre-trigger position, and timeout. |
-| `pattern.configure` | Configure a digital pattern on one DIO pin: function (Pulse, Clock, Random, Custom), frequency, duty cycle, and idle state — call before pattern.start. |
-| `pattern.start` | Arm and start the configured pattern generator on a pin, driving the digital output continuously until pattern.stop is called. |
-| `pattern.stop` | Stop the pattern generator on a pin and return the pin to its idle state; the configuration is preserved for a future start. |
+| `pattern.configure` | Configure a digital pattern on one DIO pin: function (Pulse, Clock, Random, Custom), frequency, duty cycle, and idle state — call before pattern.start. Configuring a running pin switches it off until the next start. |
+| `pattern.start` | Arm and start the configured pattern generator on a pin, driving the digital output continuously until pattern.stop is called. Other running patterns pause briefly. Refused while UART TX, SPI, I2C or CAN is configured. |
+| `pattern.stop` | Stop the pattern on a pin and switch the pin off; other patterns keep running, and the configuration is preserved for a future start. |
 | `scope.capture` | Trigger (or free-run) a single buffer-mode scope capture on the configured channels and return an NPZ artifact; use for time-domain waveforms. |
 | `scope.configure` | Configure scope channels: voltage range, offset, coupling (DC/AC), sample rate, and buffer size — call before scope.set_trigger and scope.capture. |
 | `scope.record_start` | Start a long streaming analog record to NPZ; returns a record_id — use for captures longer than the hardware buffer (record mode). |

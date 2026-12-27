@@ -54,6 +54,13 @@ class PydwfBackend(DwfBackend):
         self._dwf = DwfLibrary()
         self._device: Any | None = None
         self._info: DeviceInfo | None = None
+        # Patterns and protocols share one DigitalOut engine (see _digital_out).
+        self._patterns: dict[int, tuple[Any, int, int, int, Any]] = {}
+        self._patterns_on: set[int] = set()
+        self._patterns_stuck: set[int] = set()  # would not disable, so the engine stays off
+        self._protocol_pins: dict[str, set[int]] = {}  # pins each protocol may drive
+        # Set up, but not driven before the first transfer: the I2C sniffer never drives.
+        self._i2c_pins: tuple[int, ...] = ()
         # SPI chip-select state, set by spi_configure (None = no CS pin).
         self._spi_cs_idx: int | None = None
         self._spi_cs_assert_level = 0
@@ -239,6 +246,10 @@ class PydwfBackend(DwfBackend):
                 log.warning("error closing device: %s", exc)
             self._device = None
         self._info = None
+        self._patterns.clear()
+        self._patterns_on.clear()
+        self._patterns_stuck.clear()
+        self._protocol_pins.clear()
 
     @property
     def is_open(self) -> bool:
@@ -435,6 +446,7 @@ class PydwfBackend(DwfBackend):
     def i2c_configure(self, scl_pin_idx: int, sda_pin_idx: int, rate_hz: float,
                       stretch: bool, timeout_s: float) -> None:
         i2c = self._i2c
+        self._i2c_pins = (scl_pin_idx, sda_pin_idx)
         i2c.sclSet(scl_pin_idx)
         i2c.sdaSet(sda_pin_idx)
         i2c.rateSet(rate_hz)
@@ -442,18 +454,21 @@ class PydwfBackend(DwfBackend):
         i2c.timeoutSet(timeout_s)
 
     def i2c_reset(self) -> None:
-        self._i2c.reset()
+        self._protocol_reset("i2c", self._i2c)
 
     def i2c_write(self, address: int, data: bytes) -> int:
+        self._protocol_drives("i2c", *self._i2c_pins)
         # pydwf FDwfDigitalI2cWrite expects an 8-bit address (7-bit addr << 1).
         return int(self._i2c.write(address << 1, list(data)))
 
     def i2c_read(self, address: int, length: int) -> bytes:
+        self._protocol_drives("i2c", *self._i2c_pins)
         # Returns Tuple[int, List[int]]: (nak, data).
         _nak, rx = self._i2c.read(address << 1, length)
         return bytes(rx)
 
     def i2c_write_read(self, address: int, write_data: bytes, read_length: int) -> bytes:
+        self._protocol_drives("i2c", *self._i2c_pins)
         # Returns Tuple[int, List[int]]: (nak, data).
         _nak, rx = self._i2c.writeRead(address << 1, list(write_data), read_length)
         return bytes(rx)
@@ -536,6 +551,9 @@ class PydwfBackend(DwfBackend):
 
     @property
     def _digital_out(self) -> Any:
+        """The engine behind every pattern and protocol output. Measured on an AD3: any
+        Set call stops all of it until configure(True), and a protocol reset leaves its
+        pins driven until they are disabled here."""
         if self._device is None:
             raise DwfBackendError("device not open")
         return self._device.digitalOut
@@ -572,19 +590,58 @@ class PydwfBackend(DwfBackend):
         divider, low_count, high_count = pattern_counts(
             clock, freq_hz, duty, counter_max, divider_max
         )
-        dout.enableSet(bit_idx, True)
-        dout.typeSet(bit_idx, type_map[function])
-        dout.dividerSet(bit_idx, divider)
-        dout.counterSet(bit_idx, low_count, high_count)
-        dout.idleSet(bit_idx, idle_map[idle_state])
+        # Written by pattern_start: a Set call here would stop the running patterns.
+        self._patterns[bit_idx] = (
+            type_map[function], divider, low_count, high_count, idle_map[idle_state]
+        )
 
     def pattern_start(self, bit_idx: int) -> None:
-        self._digital_out.configure(True)
+        dout = self._digital_out
+        kind, divider, low_count, high_count, idle = self._patterns[bit_idx]
+        if not self._patterns_on:
+            dout.reset()  # a CAN send leaves a run length that would end the pattern
+        dout.typeSet(bit_idx, kind)
+        dout.dividerSet(bit_idx, divider)
+        dout.counterSet(bit_idx, low_count, high_count)
+        dout.idleSet(bit_idx, idle)
+        dout.enableSet(bit_idx, True)
+        self._patterns_on.add(bit_idx)
+        dout.configure(True)
 
     def pattern_stop(self, bit_idx: int) -> None:
-        # configure(False) stops the global DigitalOut engine — all other running pins halt too.
-        self._digital_out.enableSet(bit_idx, False)
-        self._digital_out.configure(False)
+        dout = self._digital_out
+        self._patterns_on.discard(bit_idx)
+        self._patterns_stuck.add(bit_idx)
+        try:
+            dout.enableSet(bit_idx, False)
+        except Exception:
+            with suppress(Exception):
+                dout.configure(False)  # better every pattern off than this one still on
+            raise
+        self._patterns_stuck.discard(bit_idx)
+        # Resume the others, unless that would drive a stuck pin too.
+        dout.configure(bool(self._patterns_on) and not self._patterns_stuck)
+
+    def _protocol_drives(self, name: str, *pins: int | None) -> None:
+        self._protocol_pins.setdefault(name, set()).update(p for p in pins if p is not None)
+
+    def _protocol_reset(self, name: str, engine: Any) -> None:
+        """Reset a protocol engine and switch off the pins it drove. Try every step, and
+        keep the pins listed until all succeed, so the next reset tries them again."""
+        pins = self._protocol_pins.get(name, set())
+        failures: list[Exception] = []
+        try:
+            engine.reset()
+        except Exception as exc:
+            failures.append(exc)
+        for pin in sorted(pins):
+            try:
+                self._digital_out.enableSet(pin, False)
+            except Exception as exc:
+                failures.append(exc)
+        if failures:
+            raise failures[0]
+        pins.clear()
 
     # --- DIO (DigitalIO) ----------------------------------------------------
 
@@ -845,7 +902,7 @@ class PydwfBackend(DwfBackend):
     _SPI_BITS_PER_WORD = 8
 
     def spi_reset(self) -> None:
-        self._spi.reset()
+        self._protocol_reset("spi", self._spi)
 
     def spi_configure(
         self, clk_idx: int, freq_hz: float, mode: int,
@@ -853,7 +910,8 @@ class PydwfBackend(DwfBackend):
         cs_polarity: str, bit_order: str,
     ) -> None:
         spi = self._spi
-        spi.reset()
+        self.spi_reset()
+        self._protocol_drives("spi", clk_idx, mosi_idx, cs_idx)
         spi.frequencySet(freq_hz)
         spi.modeSet(mode)
         spi.orderSet(1 if bit_order == "msb" else 0)
@@ -914,14 +972,15 @@ class PydwfBackend(DwfBackend):
         return self._device.protocol.uart
 
     def uart_reset(self) -> None:
-        self._uart.reset()
+        self._protocol_reset("uart", self._uart)
 
     def uart_configure(
         self, baud_rate: int, tx_idx: int | None, rx_idx: int | None,
         data_bits: int, parity: str, stop_bits: int,
     ) -> None:
         uart = self._uart
-        uart.reset()
+        self.uart_reset()
+        self._protocol_drives("uart", tx_idx)
         uart.rateSet(baud_rate)
         uart.bitsSet(data_bits)
         parity_map = {"none": 0, "odd": 1, "even": 2}
@@ -1003,12 +1062,13 @@ class PydwfBackend(DwfBackend):
         return self._device.protocol.can
 
     def can_reset(self) -> None:
-        self._can.reset()
+        self._protocol_reset("can", self._can)
 
     def can_configure(self, tx_idx: int, rx_idx: int, bit_rate: int) -> None:
         import time as _time
         can = self._can
-        can.reset()
+        self.can_reset()
+        self._protocol_drives("can", tx_idx)
         can.rateSet(bit_rate)
         can.txSet(tx_idx)
         _time.sleep(0.010)   # let TX settle to CAN idle before enabling RX

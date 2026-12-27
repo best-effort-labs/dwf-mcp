@@ -266,12 +266,12 @@ tools: [waveforms.open, waveforms.list_pins, pattern.configure, pattern.start, p
 
 **Tools + sequence:**
 
-1. `pattern.configure` — `pin` (e.g. `"dio0"`), `function` (`"Pulse"`, `"Clock"`, `"Random"`, `"Custom"`), `frequency_hz`, `duty_cycle` (0.0–1.0, for Pulse/Clock), `idle_state` (0 or 1, the level when not running). For `"Custom"`, supply a `data` byte array encoding the bit pattern.
+1. `pattern.configure` — `pin` (e.g. `"dio0"`), `function` (`"Pulse"`, `"Clock"`, `"Random"`, `"Custom"`), `frequency_hz`, `duty` (0.0–1.0), `idle_state` (`"low"`, `"high"` or `"hiz"`).
 2. `pattern.start` — arms and drives the pattern continuously on the pin.
-3. `pattern.stop` — stops the pattern and returns the pin to `idle_state`.
+3. `pattern.stop` — stops the pattern and switches the pin off. Other patterns keep running.
 
-**Formulae:** For `"Clock"`: period = `1/frequency_hz`, high time = `duty_cycle/frequency_hz`.
+**Formulae:** For `"Clock"`: period = `1/frequency_hz`, high time = `duty/frequency_hz`.
 
 **Interpretation:** The pattern runs indefinitely until `pattern.stop`. `"Random"` generates a pseudorandom bit sequence at the configured rate — useful for bit-error-rate tests or to keep a bus active during a sniff session.
 
-**Gotchas:** `pattern.start` routes through `device.gate_output` (logged, safety-gated). The pin must not be claimed by another instrument (i.e. not also configured as a DIO output or a protocol master pin). `waveforms.list_pins` shows current owners.
+**Gotchas:** Patterns share one output engine with UART TX, SPI, I2C and CAN, so they cannot run together: whichever comes second is refused. Starting or stopping one pattern briefly pauses the others. `pattern.start` routes through `device.gate_output` (logged, safety-gated). The pin must not be claimed by another instrument (i.e. not also configured as a DIO output or a protocol master pin). `waveforms.list_pins` shows current owners.

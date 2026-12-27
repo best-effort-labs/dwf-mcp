@@ -14,7 +14,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "waveforms.status": (
         "Return current device status (open/closed, serial, model, seconds until idle outputs "
-        "switch off)."
+        "switch off, and any outputs that failed to switch off)."
     ),
     "waveforms.keep_alive": (
         "Keep outputs, including the supply, on for duration_s seconds even with no tool calls; "
@@ -176,15 +176,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # --- Pattern generator ---
     "pattern.configure": (
         "Configure a digital pattern on one DIO pin: function (Pulse, Clock, Random, "
-        "Custom), frequency, duty cycle, and idle state — call before pattern.start."
+        "Custom), frequency, duty cycle, and idle state — call before pattern.start. "
+        "Configuring a running pin switches it off until the next start."
     ),
     "pattern.start": (
         "Arm and start the configured pattern generator on a pin, driving the digital "
-        "output continuously until pattern.stop is called."
+        "output continuously until pattern.stop is called. Other running patterns pause "
+        "briefly. Refused while UART TX, SPI, I2C or CAN is configured."
     ),
     "pattern.stop": (
-        "Stop the pattern generator on a pin and return the pin to its idle state; "
-        "the configuration is preserved for a future start."
+        "Stop the pattern on a pin and switch the pin off; other patterns keep running, "
+        "and the configuration is preserved for a future start."
     ),
 
     # --- Scope (analog in) ---

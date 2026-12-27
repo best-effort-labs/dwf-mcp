@@ -93,9 +93,8 @@ class I2C(Instrument):
         self.device.validate_pin(scl_pin)
         sda_idx = _dio_index(sda_pin)
         scl_idx = _dio_index(scl_pin)
-        # Partial-failure pattern: claim pins, clear stale state, try backend calls,
-        # on failure release the I2C claim entirely (configure is fresh-state each call).
         self.device.gate_protocol("i2c.configure", sda_pin, scl_pin)
+        prior = self._claimed()
         self.device.allocator.claim("i2c", ["i2c_engine", sda_pin, scl_pin])
         self._configured = False
         self._sda_pin = None
@@ -107,9 +106,10 @@ class I2C(Instrument):
                 rate_hz=clock_hz, stretch=stretch, timeout_s=timeout_s,
             )
         except Exception:
-            self.device.allocator.release("i2c")
+            self._undo_configure(self.device.backend.i2c_reset, prior)
             raise
         self._configured = True
+        self._stuck = False
         self._sda_pin = sda_pin
         self._scl_pin = scl_pin
         self._clock_hz = clock_hz
@@ -152,10 +152,12 @@ class I2C(Instrument):
         return {"found": found, "count": len(found)}
 
     def release(self) -> None:
-        if self._configured:
+        if self._configured or self._stuck:
+            # If the reset fails, allow no more transfers: they would drive the pins again.
+            self._configured, self._stuck = False, True
             self.device.backend.i2c_reset()
         self.device.allocator.release("i2c")
-        self._configured = False
+        self._stuck = False
         self._sda_pin = None
         self._scl_pin = None
 

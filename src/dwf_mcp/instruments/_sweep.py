@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 
 from dwf_mcp.device import DwfDevice
+from dwf_mcp.instrument import Instrument
 from dwf_mcp.sweep_dsp import assess_quality, frequency_grid, plan_acquisition
 from dwf_mcp.worker import wait_for_hardware
 
@@ -173,6 +174,25 @@ def _acquire_point(
     )
 
 
+class SweepInstrument(Instrument):
+    """A sweep claims its pins only while measuring, so a claim that outlives the
+    measurement means the AWG could not be stopped and may still be on."""
+
+    def is_driving(self) -> bool:
+        return bool(self._claimed())
+
+    def disarm(self) -> None:
+        stop_sweep(self.device, self.name)
+
+
+def stop_sweep(device: DwfDevice, instrument_name: str) -> None:
+    """Stop the sweep's AWG, then release its claim. If the stop fails, the claim stays."""
+    for pin, owner in device.allocator.claimed_pins().items():
+        if owner == instrument_name and pin.startswith("awg"):
+            device.backend.awg_stop(channel=int(pin.removeprefix("awg")))
+    device.allocator.release(instrument_name)
+
+
 def run_sweep(
     device: DwfDevice,
     info: Any,
@@ -196,6 +216,7 @@ def run_sweep(
     cols: dict[str, list[float]] = {k: [] for k in column_keys}
     sr_seen: list[float] = []
     buf_seen: list[int] = []
+    stop_sweep(device, instrument_name)  # in case an earlier sweep could not stop
     device.allocator.claim(instrument_name, pins)
     try:
         # Gate once for the whole sweep: amplitude is constant across all points, so
@@ -217,8 +238,5 @@ def run_sweep(
             sr_seen.append(point.sr_act)
             buf_seen.append(point.n)
     finally:
-        try:
-            be.awg_stop(channel=drive)
-        finally:
-            device.allocator.release(instrument_name)
+        stop_sweep(device, instrument_name)
     return cols, sr_seen, buf_seen
