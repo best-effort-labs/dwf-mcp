@@ -415,10 +415,6 @@ class FakeBackend(DwfBackend):
         }))
         return self._i2c_reads.get(address, b"")[:read_length]
 
-    def i2c_write_one(self, address: int, byte: int) -> int:
-        self.i2c_calls.append(("write_one", {"address": address, "byte": byte}))
-        return 0 if self._i2c_acks.get(address, False) else 1
-
     # Test helpers
     def set_i2c_acks(self, acks: dict[int, bool]) -> None:
         self._i2c_acks = dict(acks)
@@ -652,6 +648,9 @@ class FakeBackend(DwfBackend):
 
     # --- SPI (ProtocolSPI) ---
 
+    def spi_reset(self) -> None:
+        self.spi_calls.append(("reset", {}))
+
     def spi_configure(
         self, clk_idx: int, freq_hz: float, mode: int,
         mosi_idx: int | None, miso_idx: int | None, cs_idx: int | None,
@@ -684,6 +683,9 @@ class FakeBackend(DwfBackend):
 
     # --- UART (ProtocolUART) ---
 
+    def uart_reset(self) -> None:
+        self.uart_calls.append(("reset", {}))
+
     def uart_configure(
         self, baud_rate: int, tx_idx: int | None, rx_idx: int | None,
         data_bits: int, parity: str, stop_bits: int,
@@ -706,6 +708,9 @@ class FakeBackend(DwfBackend):
         self._uart_parity_error = parity_error
 
     # --- CAN (ProtocolCAN) ---
+
+    def can_reset(self) -> None:
+        self.can_calls.append(("reset", {}))
 
     def can_configure(self, tx_idx: int, rx_idx: int, bit_rate: int) -> None:
         self.can_calls.append(("configure", {

@@ -4,6 +4,7 @@ pin claim model."""
 from __future__ import annotations
 
 import contextlib
+import math
 from typing import Any, ClassVar
 
 import numpy as np
@@ -67,6 +68,9 @@ class AWG(Instrument):
         self.device = device
         self.artifacts = artifacts
         self._amplitude: dict[int, float] = {}
+        # Last offset written per channel. Outlives a switch to upload_custom,
+        # which leaves the hardware offset untouched.
+        self._offset: dict[int, float] = {}
         self._configured_channels: _Set[int] = set()
         self._running_channels: _Set[int] = set()
 
@@ -86,16 +90,27 @@ class AWG(Instrument):
                 f"function must be one of {sorted(_VALID_FUNCTIONS)}, got {function!r}"
             )
         self.device.validate_channel(channel, "awg")
+        if not math.isfinite(offset_v) or not math.isfinite(amplitude_v) or amplitude_v < 0:
+            raise ValueError("Invalid AWG offset or amplitude")
         pin = _CHANNEL_TO_PIN[channel]
+        # The SDK's DC function outputs the offset alone and ignores amplitude.
+        peak_amplitude = 0.0 if function == "DC" else amplitude_v
         # Reconfiguring a running channel applies the new amplitude to live
         # hardware, so gate it like start() before any hardware write. Idle
         # channels stay ungated (the gate fires at start).
-        if channel in self._running_channels:
-            self.device.gate_output("awg_start", channel=channel, amplitude=amplitude_v)
+        restart = channel in self._running_channels
+        if restart:
+            self.device.gate_output(
+                "awg_start", channel=channel, amplitude=peak_amplitude, offset=offset_v
+            )
         prior_channels = _Set(self._configured_channels)
         prior_amplitude = self._amplitude.get(channel)
         new_pins = sorted(_CHANNEL_TO_PIN[c] for c in (prior_channels | {channel}))
         self.device.allocator.claim("awg", new_pins)
+        # The SDK updates amplitude and offset separately. Stop before the
+        # first write so even an interrupted update cannot drive a mixed state.
+        if restart:
+            self.stop(channel)
         self._configured_channels.discard(channel)
         self._amplitude.pop(channel, None)
         try:
@@ -103,7 +118,7 @@ class AWG(Instrument):
                 channel=channel,
                 function=function,
                 freq_hz=frequency_hz,
-                amplitude_v=amplitude_v,
+                amplitude_v=peak_amplitude,
                 offset_v=offset_v,
                 phase_deg=phase_deg,
                 symmetry=symmetry,
@@ -115,12 +130,18 @@ class AWG(Instrument):
                 self.device.allocator.claim("awg", prior_pins)
             else:
                 self.device.allocator.release("awg")
+            # Some of the new values may already be in hardware, so gate the next
+            # start on the worse of old and new.
             if prior_amplitude is not None:
-                self._amplitude[channel] = prior_amplitude
+                self._amplitude[channel] = max(prior_amplitude, amplitude_v)
+            self._offset[channel] = max(self._offset.get(channel, 0.0), offset_v, key=abs)
             self._configured_channels = prior_channels
             raise
         self._configured_channels.add(channel)
-        self._amplitude[channel] = amplitude_v
+        self._amplitude[channel] = peak_amplitude
+        self._offset[channel] = offset_v
+        if restart:
+            self.start(channel)
         return {"configured": True, "channel": channel, "pin": pin}
 
     def upload_custom(
@@ -140,6 +161,8 @@ class AWG(Instrument):
         if samples.ndim != 1:
             raise ValueError(f"samples must be 1-D, got shape {samples.shape}")
         samples = np.asarray(samples, dtype=np.float64)
+        if not math.isfinite(amplitude_v) or amplitude_v < 0 or not np.isfinite(samples).all():
+            raise ValueError("Invalid custom waveform amplitude or samples")
         if samples.size > 0 and (samples.min() < -1.0 or samples.max() > 1.0):
             raise ValueError(
                 f"custom waveform samples must be in [-1.0, 1.0], "
@@ -148,12 +171,18 @@ class AWG(Instrument):
         self.device.validate_awg_samples(len(samples))
         # Re-uploading to a running channel applies the new amplitude to live
         # hardware — gate it like start() before any hardware write.
-        if channel in self._running_channels:
-            self.device.gate_output("awg_start", channel=channel, amplitude=amplitude_v)
+        restart = channel in self._running_channels
+        if restart:
+            self.device.gate_output(
+                "awg_start", channel=channel, amplitude=amplitude_v,
+                offset=self._offset.get(channel, 0.0),
+            )
         pin = _CHANNEL_TO_PIN[channel]
         prior_channels = _Set(self._configured_channels)
         new_pins = sorted(_CHANNEL_TO_PIN[c] for c in (prior_channels | {channel}))
         self.device.allocator.claim("awg", new_pins)
+        if restart:
+            self.stop(channel)
         try:
             self.device.backend.awg_upload_custom(
                 channel=channel, samples=samples, amplitude_v=amplitude_v
@@ -164,9 +193,13 @@ class AWG(Instrument):
                 self.device.allocator.claim("awg", prior_pins)
             else:
                 self.device.allocator.release("awg")
+            if channel in self._amplitude:
+                self._amplitude[channel] = max(self._amplitude[channel], amplitude_v)
             raise
         self._configured_channels.add(channel)
         self._amplitude[channel] = amplitude_v
+        if restart:
+            self.start(channel)
         return {"uploaded": True, "channel": channel, "n_samples": len(samples), "pin": pin}
 
     def start(self, channel: int) -> dict[str, Any]:
@@ -177,10 +210,12 @@ class AWG(Instrument):
                 f"{channel} before start"
             )
         self.device.gate_output(
-            "awg_start", channel=channel, amplitude=self._amplitude.get(channel, 0.0)
+            "awg_start", channel=channel, amplitude=self._amplitude.get(channel, 0.0),
+            offset=self._offset.get(channel, 0.0),
         )
-        self.device.backend.awg_start(channel=channel)
+        # Treat an ambiguous SDK start failure as potentially running.
         self._running_channels.add(channel)
+        self.device.backend.awg_start(channel=channel)
         return {"started": True, "channel": channel}
 
     def stop(self, channel: int) -> dict[str, Any]:
@@ -189,11 +224,19 @@ class AWG(Instrument):
         self._running_channels.discard(channel)
         return {"stopped": True, "channel": channel}
 
+    def disarm(self) -> None:
+        # Keep staged settings, especially offset, while this device stays open.
+        with contextlib.ExitStack() as stops:
+            for channel in self._configured_channels:
+                stops.callback(self.stop, channel)
+
+    def is_driving(self) -> bool:
+        return bool(self._running_channels)
+
     def release(self) -> None:
-        for ch in list(self._configured_channels):
-            with contextlib.suppress(Exception):
-                self.device.backend.awg_stop(channel=ch)
+        self.disarm()
         self.device.allocator.release("awg")
         self._configured_channels.clear()
         self._amplitude.clear()
+        self._offset.clear()
         self._running_channels.clear()

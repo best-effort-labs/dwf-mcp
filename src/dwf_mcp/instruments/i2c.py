@@ -7,6 +7,7 @@ from dwf_mcp.artifacts import ArtifactWriter
 from dwf_mcp.device import DwfDevice
 from dwf_mcp.instrument import Instrument, InstrumentNotConfigured
 from dwf_mcp.pin_utils import dio_index as _dio_index
+from dwf_mcp.worker import wait_for_hardware
 
 I2C_CONFIGURE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -94,6 +95,7 @@ class I2C(Instrument):
         scl_idx = _dio_index(scl_pin)
         # Partial-failure pattern: claim pins, clear stale state, try backend calls,
         # on failure release the I2C claim entirely (configure is fresh-state each call).
+        self.device.gate_protocol("i2c.configure", sda_pin, scl_pin)
         self.device.allocator.claim("i2c", ["i2c_engine", sda_pin, scl_pin])
         self._configured = False
         self._sda_pin = None
@@ -117,11 +119,13 @@ class I2C(Instrument):
 
     def write(self, address: int, data: list[int] | bytes) -> dict[str, Any]:
         self._require_configured()
+        self.device.gate_protocol("i2c.write")
         nak = self.device.backend.i2c_write(address=address, data=_to_bytes(data))
         return {"address": address, "ack": nak == 0, "nak_count": nak}
 
     def read(self, address: int, length: int) -> dict[str, Any]:
         self._require_configured()
+        self.device.gate_protocol("i2c.read")
         data = self.device.backend.i2c_read(address=address, length=length)
         return {"address": address, "data_hex": data.hex(), "data": list(data)}
 
@@ -129,6 +133,7 @@ class I2C(Instrument):
         self, address: int, write: list[int] | bytes, read_length: int
     ) -> dict[str, Any]:
         self._require_configured()
+        self.device.gate_protocol("i2c.write_read")
         data = self.device.backend.i2c_write_read(
             address=address, write_data=_to_bytes(write), read_length=read_length,
         )
@@ -136,14 +141,19 @@ class I2C(Instrument):
 
     def scan(self) -> dict[str, Any]:
         self._require_configured()
+        self.device.gate_protocol("i2c.scan")
         found: list[int] = []
         for addr in range(0x08, 0x78):
-            nak = self.device.backend.i2c_write_one(address=addr, byte=0)
+            wait_for_hardware(0)
+            # Address-only probe: a data byte would change state on simple devices.
+            nak = self.device.backend.i2c_write(address=addr, data=b"")
             if nak == 0:
                 found.append(addr)
         return {"found": found, "count": len(found)}
 
     def release(self) -> None:
+        if self._configured:
+            self.device.backend.i2c_reset()
         self.device.allocator.release("i2c")
         self._configured = False
         self._sda_pin = None

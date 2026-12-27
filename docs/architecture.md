@@ -32,18 +32,28 @@ The app holds the `DwfDevice`, the instrument registry, the lazily-instantiated
 instrument instances, and the tool dispatch table. `call_tool(name, args)`:
 
 1. Resolves `<instrument>.<tool>` to a handler.
-2. For non-lifecycle tools, calls `device.require_open()` — so a closed,
+2. If the idle timeout has passed and no background capture is open, closes the
+   device through the same path as `waveforms.close`.
+3. For non-lifecycle tools, calls `device.require_open()` — so a closed,
    idle-expired, or never-opened device returns a clean `DwfDeviceLost` instead
    of a raw backend error. The lifecycle tools (`waveforms.open`,
    `waveforms.close`, `waveforms.status`) run regardless of device state.
-3. Runs the device idle ticker and gives every live instrument a `tick_idle()`
+4. Gives every live instrument a `tick_idle()`
    to reap background state (e.g. orphan sniff sessions).
-4. Dispatches, then maps known exceptions
+5. Dispatches, then maps known exceptions
    (`SafetyViolation`, `PinAllocationError`, `DwfDeviceLost`,
    `InstrumentNotConfigured`) to `{"error": {type, message, details}}` result
-   dicts. On `DwfDeviceLost` it also clears the instrument cache so a re-open
+   dicts. MCP clients receive both structured content and `isError=true`.
+   On `DwfDeviceLost` it also clears the instrument cache so a re-open
    starts clean. Unknown exceptions propagate unless the device is found to be
    gone (see [Device loss](troubleshooting.md#device-loss--unplug)).
+
+The dispatcher serializes foreground calls. During a call, `waveforms.status`
+returns a pre-call snapshot with the active tool in `busy`. Long acquisitions and
+sweeps run in a worker. Background recording polls share the device lock during
+SDK access and can run between acquisition waits. Cancellation interrupts these
+waits and joins the worker before another tool can use the device. An SDK call
+already in progress must return before cleanup can finish.
 
 Instruments are instantiated on first use and cached. Each declares a class-level
 `tools: dict[str, (method_name, json_schema)]` from which the tool surface is
@@ -53,12 +63,20 @@ auto-derived — adding a method + schema entry exposes a new MCP tool.
 
 One device per server instance. `DwfDevice` is a thin session wrapper:
 
-- **Lazy open.** `waveforms.open(workspace_dir?, idle_timeout_s?, device_serial?,
+- **Lazy open.** `waveforms.open(workspace_dir?, device_serial?, device_config?,
   <safety policy kwargs>)` enumerates and opens the first AD3 (or a matching
   serial). Re-open is idempotent. Workspace defaults to an OS temp dir.
-- **Idle close.** Every tool call stamps activity; `tick_idle()` closes the
-  handle after `idle_timeout_s` (default 600 s) of inactivity, releasing all
-  hardware. The next call re-opens transparently via `require_open`.
+- **Idle close.** After `idle_timeout_s` (default 600 s) without instrument
+  activity, the next call closes the handle unless a capture is outstanding.
+  An instrument call then returns `DwfDeviceLost`. On reopen, omitted limits
+  retain the stricter of the last session and the server defaults.
+- **Output watchdog.** During the MCP server lifespan, `DWF_OUTPUT_TIMEOUT_S`
+  defaults to the idle timeout. Zero disables this timer. After inactivity it
+  stops AWG and supply outputs, releases pattern and DIO drivers, and resets
+  protocol engines, logging each as `output_timeout`. A running recording counts
+  as activity; finished recordings remain collectible. The timer waits for
+  foreground operations and retries failed disarms. Server shutdown also
+  invokes the close path, including on transport disconnect.
 - **Explicit close.** `waveforms.close()` releases the handle and clears all
   instrument + allocator state.
 - **`require_open()`** raises `DwfDeviceLost` when `is_open` is false.
@@ -155,22 +173,24 @@ changing limits requires close + reopen, with no escape hatch. Fields:
 |-------|--------|
 | `supply_max_voltage_pos` / `supply_max_voltage_neg` | programmable rails |
 | `supply_max_current` | rail current limit |
-| `awg_max_amplitude` | AWG output amplitude |
-| `pattern_voltage` | fixed-3.3 V DIO/pattern rail |
+| `awg_max_amplitude` | AWG peak output: \|offset\| + amplitude |
+| `supply_max_voltage_pos` | DIO, pattern and protocol outputs at the active digital rail |
 | `require_explicit_enable` | outputs never auto-energize |
 
 **Every operation that can make an output go live routes through
 `device.gate_output(kind, ...)`**, which checks the policy, raises
 `SafetyViolation` on rejection, and appends a JSON line to
 `<workspace>/dwf-safety.log` (accepted *and* rejected). Current gate kinds:
-`supply_enable`, `awg_start`, `pattern_start`, `dio_set`, `dio_voltage`.
+`supply_enable`, `awg_start`, `pattern_start`, `dio_set`, `dio_voltage`, `protocol_drive`.
 
 Two subtleties worth knowing when adding output paths:
 
 - **Staging vs. energizing.** `supply.set` stages a setpoint without gating while
   the rail is *disabled* (the gate fires at `enable`). But changing the setpoint
   of an *already-enabled* rail writes live hardware, so that path gates too. The
-  same pattern applies to `awg.configure`/`upload_custom` on a running channel.
+  AWG checks a live update before stopping the channel, writing the settings,
+  and restarting on success. A partial supply write invalidates the setpoint.
+  If the current setting is ambiguous, retry with an explicit current limit.
 - **The invariant is "live output ⇒ gated."** If you add a method that enables or
   changes a live output, it must call `gate_output` before touching hardware.
 
@@ -182,6 +202,9 @@ domain, …). Instruments `claim(instrument_name, [pins])` at configure time;
 overlapping claims raise `PinAllocationError` *before* any DWF call. AD3 hardware
 constraints (shared clock domains, co-sampled analog channels) are encoded as
 `AD3_RESOURCE_GROUPS` that the allocator also checks.
+
+DIO holds a claim on every driven pin until the driver is disabled. Reading
+the level leaves the driver and other claims intact.
 
 `claim_observe(...)` is the key to concurrent master + sniff: a passive observer
 (e.g. `sniff.spi_start`) can share the same wires as an exclusive writer (e.g.

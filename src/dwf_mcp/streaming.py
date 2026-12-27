@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import threading
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -73,14 +74,23 @@ async def record_loop(
     poll_fn: Callable[[], tuple[int, int, int]],
     read_fn: Callable[[int], np.ndarray],
     poll_interval_s: float = _MAX_POLL_INTERVAL_S,
+    poll_lock: threading.Lock | None = None,
 ) -> None:
     try:
         while not session.done:
             await asyncio.sleep(poll_interval_s)
-            available, lost, remaining = poll_fn()
-            session.lost_samples += lost
+            # Never block the event loop behind a foreground acquisition.
+            if poll_lock is not None and not poll_lock.acquire(blocking=False):
+                continue
+            try:
+                available, lost, remaining = poll_fn()
+                session.lost_samples += lost
+                if available > 0:
+                    chunk = read_fn(available)
+            finally:
+                if poll_lock is not None:
+                    poll_lock.release()
             if available > 0:
-                chunk = read_fn(available)
                 try:
                     process_chunk(session, chunk)
                 except Exception as exc:

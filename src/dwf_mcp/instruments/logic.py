@@ -23,6 +23,7 @@ from dwf_mcp.streaming import (
     process_chunk,
     record_loop,
 )
+from dwf_mcp.worker import wait_for_hardware
 
 log = logging.getLogger(__name__)
 
@@ -219,7 +220,7 @@ class Logic(Instrument):
         while time.monotonic() < deadline:
             if self.device.backend.logic_status() == "Done":
                 break
-            time.sleep(0.002)  # yield the core instead of busy-waiting
+            wait_for_hardware(0.002)  # yield the core instead of busy-waiting
         else:
             raise RuntimeError("logic capture did not complete before deadline")
 
@@ -364,6 +365,7 @@ class Logic(Instrument):
                     session,
                     self.device.backend.logic_record_status,
                     self.device.backend.logic_record_read,
+                    poll_lock=self.device.poll_lock,
                     poll_interval_s=poll_interval_s,
                 )
             )
@@ -481,12 +483,21 @@ class Logic(Instrument):
             "artifact_error": artifact_error,
         }
 
+    def has_open_session(self) -> bool:
+        return bool(self._sessions)
+
+    def is_recording(self) -> bool:
+        return any(not s.done for s in self._sessions.values())
+
     def release(self) -> None:
         for session in list(self._sessions.values()):
             if session.task is not None:
                 session.task.cancel()
             if session.notification_task is not None:
                 session.notification_task.cancel()
+        if self._sessions:
+            with suppress(Exception):
+                self.device.backend.logic_record_stop()
         self._sessions.clear()
         self.device.allocator.release("logic")
         self._config = None

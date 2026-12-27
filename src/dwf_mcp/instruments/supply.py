@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 from typing import Any, ClassVar
 
 from dwf_mcp.artifacts import ArtifactWriter
@@ -45,6 +46,7 @@ class Supply(Instrument):
         self.artifacts = artifacts
         self._layout = device.backend.supply_discover_nodes()
         self._setpoints: dict[str, dict[str, float]] = {}  # channel -> {voltage, current_limit}
+        self._unknown_current: _Set[str] = set()
         self._enabled: _Set[str] = set()
 
     def set(
@@ -52,6 +54,12 @@ class Supply(Instrument):
     ) -> dict[str, Any]:
         if channel not in self._layout:
             raise ValueError(f"unknown supply channel {channel!r}; have {sorted(self._layout)}")
+        if not math.isfinite(voltage) or (
+            current_limit is not None and (not math.isfinite(current_limit) or current_limit < 0)
+        ):
+            raise ValueError("Supply requires finite voltage and finite non-negative current")
+        if current_limit is None and channel in self._unknown_current:
+            raise InstrumentNotConfigured("Retry supply.set with an explicit current_limit")
         # Devices with fixed supplies (the original AD) only accept their rail's
         # fixed voltage; reject anything else before staging.
         self.device.validate_supply_voltage(channel, voltage)
@@ -71,8 +79,7 @@ class Supply(Instrument):
                 voltage=voltage,
                 current_limit=resolved_current,
             )
-        # Apply Scope's partial-failure pattern: capture prior claim + setpoint state,
-        # claim new pins, clear stale setpoint, try backend calls, on failure restore.
+        # Restore claims on failure, but never authorize enable using a stale setpoint.
         prior_claims = sorted(self._claimed_channels())
         prior_setpoint = self._setpoints.get(channel)
         new_claims = sorted(set(prior_claims) | {channel})
@@ -81,15 +88,17 @@ class Supply(Instrument):
         try:
             self.device.backend.supply_node_set(ch_idx, nodes["voltage"], voltage)
             if current_limit is not None:
+                self._unknown_current.add(channel)
                 self.device.backend.supply_node_set(ch_idx, nodes["current"], current_limit)
+                self._unknown_current.discard(channel)
         except Exception:
             # Restore prior claim list (or fully release if there were no prior claims).
             if prior_claims:
                 self.device.allocator.claim("supply", prior_claims)
             else:
                 self.device.allocator.release("supply")
-            if prior_setpoint is not None:
-                self._setpoints[channel] = prior_setpoint
+            if prior_setpoint is not None and prior_setpoint["current_limit"] != 0:
+                self._unknown_current.add(channel)
             raise
         resolved_current = (
             current_limit if current_limit is not None
@@ -112,8 +121,9 @@ class Supply(Instrument):
             voltage=sp["voltage"],
             current_limit=sp["current_limit"],
         )
-        self.device.backend.supply_node_set(ch_idx, nodes["enable"], 1.0)
+        # A failed write can still have reached hardware.
         self._enabled.add(channel)
+        self.device.backend.supply_node_set(ch_idx, nodes["enable"], 1.0)
         self.device.backend.supply_master_enable(True)
         return {"enabled": True, "channel": channel}
 
@@ -122,9 +132,9 @@ class Supply(Instrument):
             raise ValueError(f"unknown supply channel {channel!r}")
         ch_idx, nodes = self._layout[channel]
         self.device.backend.supply_node_set(ch_idx, nodes["enable"], 0.0)
-        self._enabled.discard(channel)
-        if not self._enabled:
+        if not self._enabled - {channel}:
             self.device.backend.supply_master_enable(False)
+        self._enabled.discard(channel)
         return {"disabled": True, "channel": channel}
 
     def read(self, channel: str) -> dict[str, Any]:
@@ -141,10 +151,16 @@ class Supply(Instrument):
             "enabled": channel in self._enabled,
         }
 
+    def disarm(self) -> None:
+        with contextlib.ExitStack() as stops:
+            for channel in self._enabled:
+                stops.callback(self.disable, channel)
+
+    def is_driving(self) -> bool:
+        return bool(self._enabled)
+
     def release(self) -> None:
-        for ch in list(self._enabled):
-            with contextlib.suppress(Exception):
-                self.disable(ch)
+        self.disarm()
         self.device.allocator.release("supply")
         self._setpoints.clear()
         self._enabled.clear()

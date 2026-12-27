@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -40,6 +41,7 @@ class DwfDevice:
         idle_timeout_s: float = 600.0,
     ) -> None:
         self.backend = backend
+        self.poll_lock = threading.Lock()
         self.policy = policy
         self.allocator = allocator
         self.workspace = workspace  # property setter sets _workspace and _workspace_raw
@@ -90,6 +92,7 @@ class DwfDevice:
             raise
         self._info = info
         self.open_count += 1
+        self.current_dio_voltage = 3.3
         if self.profile is not None and self.profile.dio_voltage_range is not None:
             lo, hi = self.profile.dio_voltage_range
             self.current_dio_voltage = hi  # DD powers up at its max rail
@@ -179,11 +182,21 @@ class DwfDevice:
     def mark_activity(self) -> None:
         self._last_activity = time.monotonic()
 
-    def tick_idle(self) -> None:
+    @property
+    def idle_expired(self) -> bool:
         if self._info is None or self._last_activity is None:
-            return
-        if time.monotonic() - self._last_activity >= self.idle_timeout_s:
+            return False
+        return time.monotonic() - self._last_activity >= self.idle_timeout_s
+
+    def tick_idle(self) -> None:
+        if self.idle_expired:
             self.close()
+
+    def gate_protocol(self, operation: str, *outputs: str | None) -> None:
+        for pin in outputs:
+            if pin is not None:
+                self.validate_output_pin(pin)
+        self.gate_output("protocol_drive", operation=operation, voltage=self.current_dio_voltage)
 
     def gate_output(self, kind: str, **params: Any) -> None:
         """Safety gate for any 'output goes hot' path. Checks policy, writes the safety
@@ -228,11 +241,22 @@ class DwfDevice:
                 raise SafetyViolation(
                     f"awg_start requires numeric amplitude, got {type(amplitude).__name__}"
                 )
-            self.policy.check_awg_amplitude(float(amplitude))
-        elif kind in ("pattern_start", "dio_set", "dio_voltage"):
+            offset = params.get("offset")
+            if not isinstance(offset, int | float):
+                raise SafetyViolation(
+                    f"awg_start requires numeric offset, got {type(offset).__name__}"
+                )
+            self.policy.check_awg_amplitude(float(amplitude), float(offset))
+        elif kind in ("pattern_start", "dio_set", "dio_voltage", "protocol_drive"):
             v = params.get("voltage", self.current_dio_voltage)
             self.policy.check_dio_voltage(float(v))
         # Unknown kinds pass through (forward-compat for stage 3 kinds).
+
+    def log_output_timeout(self, instrument: str, timeout_s: float) -> None:
+        self._append_safety_log(
+            "output_timeout", {"instrument": instrument, "timeout_s": timeout_s},
+            rejected=False, reason="idle outputs switched off",
+        )
 
     def _append_safety_log(
         self, kind: str, params: dict[str, Any], rejected: bool, reason: str | None

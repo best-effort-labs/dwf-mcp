@@ -9,6 +9,7 @@ from dwf_mcp.artifacts import ArtifactWriter
 from dwf_mcp.backends.fake import FakeBackend
 from dwf_mcp.device import DwfDevice
 from dwf_mcp.devices.ad3 import AD3_RESOURCE_GROUPS
+from dwf_mcp.instrument import InstrumentNotConfigured
 from dwf_mcp.instruments.supply import Supply
 from dwf_mcp.policy import SafetyPolicy, SafetyViolation
 
@@ -199,10 +200,10 @@ def test_set_failure_restores_prior_claims_and_setpoint(supply: Supply, monkeypa
     assert "vneg" not in supply._setpoints  # noqa: SLF001
 
 
-def test_set_failure_restores_prior_setpoint_on_reset_of_same_channel(
+def test_set_failure_invalidates_prior_setpoint_on_reset_of_same_channel(
     supply: Supply, monkeypatch
 ) -> None:
-    """A failed re-set() of an existing channel must restore the original setpoint."""
+    """A failed re-set() of an existing channel must invalidate the cached setpoint."""
     supply.set(channel="vpos", voltage=2.5, current_limit=0.3)
 
     backend = supply.device.backend
@@ -213,8 +214,8 @@ def test_set_failure_restores_prior_setpoint_on_reset_of_same_channel(
     with pytest.raises(RuntimeError):
         supply.set(channel="vpos", voltage=5.0, current_limit=1.0)
 
-    # Original setpoint preserved.
-    assert supply._setpoints["vpos"] == {"voltage": 2.5, "current_limit": 0.3}  # noqa: SLF001
+    with pytest.raises(InstrumentNotConfigured):
+        supply.enable("vpos")
     # vpos still claimed (was claimed before, should stay claimed).
     assert supply.device.allocator.claimed_pins() == {"vpos": "supply"}
 

@@ -169,15 +169,6 @@ def test_i2c_write_read_roundtrip() -> None:
     assert b.i2c_write_read(address=0x50, write_data=b"\x10", read_length=2) == b"\x01\x02"
 
 
-def test_i2c_write_one_used_for_scan() -> None:
-    b = FakeBackend()
-    b.open()
-    b.set_i2c_acks({0x50: True, 0x51: True})
-    b.i2c_configure(scl_pin_idx=0, sda_pin_idx=1, rate_hz=100_000, stretch=True, timeout_s=0.1)
-    assert b.i2c_write_one(address=0x50, byte=0) == 0
-    assert b.i2c_write_one(address=0x77, byte=0) == 1  # not in canned -> NAK
-
-
 def test_fake_dd_device_shape() -> None:
     be = FakeBackend(devices=[make_dd_device()])
     info = be.open(serial="DD-0001")

@@ -23,6 +23,7 @@ from dwf_mcp.instruments.decoder.i2c import I2cDecoder
 from dwf_mcp.instruments.decoder.spi import SpiDecoder
 from dwf_mcp.instruments.decoder.uart import UartDecoder
 from dwf_mcp.pin_utils import dio_index as _dio_index
+from dwf_mcp.worker import run_blocking
 
 log = logging.getLogger(__name__)
 
@@ -354,7 +355,8 @@ class Sniff(Instrument):
         raw_frames: list[tuple[float, bytes, bool]] = []
         error_count = 0
         try:
-            raw_frames = self.device.backend.uart_sniff(
+            raw_frames = await run_blocking(
+                self.device.poll_lock, self.device.backend.uart_sniff,
                 rx_pin_idx=_dio_index(rx_pin),
                 baud=baud,
                 data_bits=data_bits,
@@ -422,7 +424,8 @@ class Sniff(Instrument):
         error_count = 0
         records: list[dict[str, Any]] = []
         try:
-            raw_frames = self.device.backend.can_sniff(
+            raw_frames = await run_blocking(
+                self.device.poll_lock, self.device.backend.can_sniff,
                 rx_pin_idx=_dio_index(rx_pin),
                 bitrate=bitrate,
                 duration_s=duration_s,
@@ -943,6 +946,13 @@ class Sniff(Instrument):
             "artifact_error": artifact_error,
             "summary": {},
         }
+
+    def has_open_session(self) -> bool:
+        return bool(self._spi_sessions or self._async_sessions)
+
+    def is_recording(self) -> bool:
+        sessions = [*self._spi_sessions.values(), *self._async_sessions.values()]
+        return any(not s.record_session.done for s in sessions)
 
     def release(self) -> None:
         self.device.allocator.release("sniff_i2c")

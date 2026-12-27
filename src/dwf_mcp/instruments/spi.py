@@ -85,6 +85,7 @@ class SPI(Instrument):
         miso_idx = _dio_index(miso_pin) if miso_pin else None
         cs_idx = _dio_index(cs_pin) if cs_pin else None
 
+        self.device.gate_protocol("spi.configure", clk_pin, mosi_pin, cs_pin)
         self.device.allocator.claim("spi", ["spi_engine"] + pins)
         self._configured = False
         self._mosi_pin = None
@@ -114,6 +115,7 @@ class SPI(Instrument):
 
     def transfer(self, data: list[int], assert_cs: bool = True) -> dict[str, Any]:
         self._require_configured()
+        self.device.gate_protocol("spi.transfer")
         if self._mosi_pin is None:
             raise InstrumentNotConfigured("spi.transfer requires mosi_pin to be configured")
         if self._miso_pin is None:
@@ -127,6 +129,7 @@ class SPI(Instrument):
 
     def write(self, data: list[int], assert_cs: bool = True) -> dict[str, Any]:
         self._require_configured()
+        self.device.gate_protocol("spi.write")
         if self._mosi_pin is None:
             raise InstrumentNotConfigured("spi.write requires mosi_pin to be configured")
         if assert_cs and self._cs_pin is None:
@@ -138,6 +141,7 @@ class SPI(Instrument):
 
     def read(self, length: int, assert_cs: bool = True) -> dict[str, Any]:
         self._require_configured()
+        self.device.gate_protocol("spi.read")
         if self._miso_pin is None:
             raise InstrumentNotConfigured("spi.read requires miso_pin to be configured")
         if assert_cs and self._cs_pin is None:
@@ -148,6 +152,8 @@ class SPI(Instrument):
         return {"data": list(data), "data_hex": data.hex()}
 
     def release(self) -> None:
+        if self._configured:
+            self.device.backend.spi_reset()
         self.device.allocator.release("spi")
         self._configured = False
         self._mosi_pin = None

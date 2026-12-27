@@ -9,6 +9,7 @@ import numpy as np
 from dwf_mcp.artifacts import ArtifactWriter
 from dwf_mcp.device import DwfDevice
 from dwf_mcp.instrument import Instrument
+from dwf_mcp.worker import wait_for_hardware
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ class DMM(Instrument):
             while time.monotonic() < deadline:
                 if self.device.backend.dmm_status() == "Done":
                     break
-                time.sleep(0.002)  # yield the core instead of busy-waiting
+                wait_for_hardware(0.002)  # yield the core instead of busy-waiting
             else:
                 raise RuntimeError("DMM acquisition timed out after 2s")
             samples = self.device.backend.dmm_read(channel, n_averages)

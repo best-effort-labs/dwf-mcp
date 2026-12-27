@@ -35,6 +35,7 @@ from pydwf import (
 
 from dwf_mcp.backend import DeviceInfo, DwfBackend, DwfBackendError
 from dwf_mcp.devices.configs import DeviceConfig, resolve_config_index
+from dwf_mcp.worker import wait_for_hardware
 
 log = logging.getLogger(__name__)
 
@@ -457,9 +458,6 @@ class PydwfBackend(DwfBackend):
         _nak, rx = self._i2c.writeRead(address << 1, list(write_data), read_length)
         return bytes(rx)
 
-    def i2c_write_one(self, address: int, byte: int) -> int:
-        return int(self._i2c.writeOne(address << 1, byte))
-
     def i2c_spy_start(self) -> None:
         self._i2c.spyStart()
 
@@ -846,6 +844,9 @@ class PydwfBackend(DwfBackend):
     _SPI_TRANSFER_TYPE = 1
     _SPI_BITS_PER_WORD = 8
 
+    def spi_reset(self) -> None:
+        self._spi.reset()
+
     def spi_configure(
         self, clk_idx: int, freq_hz: float, mode: int,
         mosi_idx: int | None, miso_idx: int | None, cs_idx: int | None,
@@ -912,6 +913,9 @@ class PydwfBackend(DwfBackend):
             raise DwfBackendError("device not open")
         return self._device.protocol.uart
 
+    def uart_reset(self) -> None:
+        self._uart.reset()
+
     def uart_configure(
         self, baud_rate: int, tx_idx: int | None, rx_idx: int | None,
         data_bits: int, parity: str, stop_bits: int,
@@ -947,7 +951,7 @@ class PydwfBackend(DwfBackend):
                 buf += bytes(rx_data)
                 parity_err = parity_err or bool(pe)
             else:
-                time.sleep(0.002)
+                wait_for_hardware(0.002)
         return buf, parity_err
 
     def uart_sniff(
@@ -973,8 +977,8 @@ class PydwfBackend(DwfBackend):
         uart.rxSet(rx_pin_idx)
         uart.rx(0)
         uart.rx(1)
-        time.sleep(0.010)   # firmware needs ~10ms to start buffering after rx(1)
         try:
+            wait_for_hardware(0.010)
             frames: list[tuple[float, bytes, bool]] = []
             start_t = time.monotonic()
             deadline = start_t + duration_s
@@ -983,8 +987,9 @@ class PydwfBackend(DwfBackend):
                 if rx_data:
                     ts = time.monotonic() - start_t
                     frames.append((ts, bytes(rx_data), bool(pe)))
+                    wait_for_hardware(0)
                 else:
-                    time.sleep(poll_interval_s)
+                    wait_for_hardware(poll_interval_s)
             return frames
         finally:
             uart.reset()
@@ -996,6 +1001,9 @@ class PydwfBackend(DwfBackend):
         if self._device is None:
             raise DwfBackendError("device not open")
         return self._device.protocol.can
+
+    def can_reset(self) -> None:
+        self._can.reset()
 
     def can_configure(self, tx_idx: int, rx_idx: int, bit_rate: int) -> None:
         import time as _time
@@ -1018,7 +1026,7 @@ class PydwfBackend(DwfBackend):
             frame_id, ext, remote, data, status = self._can.rx()
             if status:
                 return frame_id, bytes(data), bool(ext), status
-            time.sleep(0.001)
+            wait_for_hardware(0.001)
         return None, b"", False, 0
 
     def can_sniff(
@@ -1034,8 +1042,8 @@ class PydwfBackend(DwfBackend):
         can.rateSet(bitrate)
         can.rxSet(rx_pin_idx)
         can.rx()             # prime buffer
-        time.sleep(0.010)    # let TX line settle to CAN idle before loop begins
         try:
+            wait_for_hardware(0.010)
             frames: list[tuple[float, int, bytes, bool, int]] = []
             start_t = time.monotonic()
             deadline = start_t + duration_s
@@ -1044,8 +1052,9 @@ class PydwfBackend(DwfBackend):
                 if status:
                     ts = time.monotonic() - start_t
                     frames.append((ts, int(frame_id), bytes(data), bool(ext), int(status)))
+                    wait_for_hardware(0)
                 else:
-                    time.sleep(poll_interval_s)
+                    wait_for_hardware(poll_interval_s)
             return frames
         finally:
             can.reset()

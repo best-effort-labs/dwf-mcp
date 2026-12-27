@@ -154,3 +154,39 @@ async def test_scope_record_two_channels(app, tmp_path: Path) -> None:
     assert "ch1" in data and "ch2" in data
     assert abs(float(data["ch1"].mean()) - 1.5) < 0.3
     assert abs(float(data["ch2"].mean()) - (-1.0)) < 0.3
+
+
+@pytest.mark.requires(instruments={"scope", "awg"})
+@pytest.mark.jumperless(connections={
+    "gnd_bridge": ("AD3_GND", "GND"),
+    "ch1_neg": ("CH1_NEG", "AD3_GND"),
+    "ch1": ("W1", "CH1_POS"),
+})
+async def test_live_awg_reconfigure_peak(app, tmp_path: Path) -> None:
+    """Record the transition between two 2.6 V peaks with very different offsets."""
+    cfg = {"channel": 1, "function": "Sine", "frequency_hz": 1000}
+    await app.call_tool("awg.configure", {**cfg, "amplitude_v": 0.2, "offset_v": 2.4})
+    await app.call_tool("awg.start", {"channel": 1})
+    try:
+        rec = await app.call_tool("scope.record_start", {
+            "channels": [1], "range_v": 10.0, "sample_rate_hz": 100_000,
+            "duration_s": 0.4, "output_path": str(tmp_path / "transition.npz"),
+        })
+        try:
+            await asyncio.sleep(0.1)
+            changed = await app.call_tool("awg.configure", {
+                **cfg, "amplitude_v": 2.4, "offset_v": 0.2,
+            })
+            assert changed["configured"]
+            await asyncio.sleep(0.35)
+        finally:
+            stop = await app.call_tool("scope.record_stop", {"record_id": rec["record_id"]})
+    finally:
+        await app.call_tool("awg.stop", {"channel": 1})
+    assert stop["error"] is None and stop["lost_samples"] == 0
+    with np.load(stop["artifact_path"]) as capture:
+        voltage = capture["ch1"]
+    assert len(voltage) >= 30_000
+    assert 2.2 < voltage[2000:5000].mean() < 2.6
+    assert voltage[-5000:].min() < -1.9
+    assert np.max(np.abs(voltage)) < 3.3

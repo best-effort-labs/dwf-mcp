@@ -47,11 +47,10 @@ def test_set_on_in_pin_raises_before_claim(dio: DIO) -> None:
     assert dio.device.allocator.claimed_pins() == {}
 
 
-def test_set_writes_hardware_and_releases_claim(dio: DIO) -> None:
+def test_set_writes_hardware_and_holds_claim(dio: DIO) -> None:
     dio.set_direction(pin="dio0", direction="out")
     dio.set(pin="dio0", state=1)
-    # Claim must be released after the call.
-    assert dio.device.allocator.claimed_pins() == {}
+    assert dio.device.allocator.claimed_pins() == {"dio0": "dio"}
     # Hardware was called.
     fake: FakeBackend = dio.device.backend  # type: ignore[assignment]
     direction_calls = [c for c in fake.dio_calls if c[0] == "set_direction"]
@@ -141,3 +140,56 @@ def test_dio_native_pin_set_read_roundtrip(dd_dio: DIO) -> None:
 def test_dio_set_rejects_input_only_din(dd_dio: DIO) -> None:
     with pytest.raises(ValueError, match="input-only"):
         dd_dio.set_direction("din5", "out")
+
+
+def test_set_writes_level_before_enabling_the_driver(dio: DIO) -> None:
+    """Enabling first would drive the stale (low) level and glitch an active-low line."""
+    dio.set_direction(pin="dio3", direction="out")
+    dio.set(pin="dio3", state=1)
+    calls = [name for name, _ in dio.device.backend.dio_calls]  # type: ignore[attr-defined]
+    assert calls == ["set", "set_direction"]
+
+
+def test_set_direction_in_releases_the_pin(dio: DIO) -> None:
+    dio.set_direction(pin="dio3", direction="out")
+    dio.set(pin="dio3", state=1)
+    dio.set_direction(pin="dio3", direction="in")
+    assert dio.device.backend.dio_calls[-2] == (  # type: ignore[attr-defined]
+        "set_direction", {"bit_idx": 3, "output": False}
+    )
+    assert dio.device.allocator.claimed_pins() == {}
+
+
+def test_output_reads_and_other_pins_preserve_active_drivers(dio: DIO) -> None:
+    for pin in ("dio0", "dio1"):
+        dio.set_direction(pin, "out")
+        dio.set(pin, 1)
+    backend = dio.device.backend
+    backend.dio_calls.clear()
+    assert dio.read("dio0")["direction"] == "out"
+    assert dio.read("dio2")["direction"] == "in"
+    assert all(kind != "set_direction" for kind, _ in backend.dio_calls)
+    with pytest.raises(PinAllocationError):
+        dio.device.allocator.claim("uart", ["dio0"])
+    dio.set_direction("dio0", "in")
+    assert dio.device.allocator.claimed_pins() == {"dio1": "dio"}
+    dio.release()
+    assert backend.dio_calls[-2] == ("set_direction", {"bit_idx": 1, "output": False})
+    assert not dio.device.allocator.claimed_pins()
+
+
+@pytest.mark.parametrize("how", ["direction", "release"])
+def test_releasing_a_high_pin_clears_its_level_after_the_driver_is_off(dio: DIO, how: str) -> None:
+    """A level left high stops the I2C engine from pulling the pin low (seen on an AD3)."""
+    dio.set_direction("dio3", "out")
+    dio.set("dio3", 1)
+    backend = dio.device.backend
+    backend.dio_calls.clear()  # type: ignore[attr-defined]
+    if how == "direction":
+        dio.set_direction("dio3", "in")
+    else:
+        dio.release()
+    assert backend.dio_calls == [  # type: ignore[attr-defined]
+        ("set_direction", {"bit_idx": 3, "output": False}),
+        ("set", {"bit_idx": 3, "state": False}),
+    ]

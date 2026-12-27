@@ -80,7 +80,8 @@ For arbitrary waveforms:
 **Gotchas:**
 
 - **ADP2230:** only W1 is a user output. W2 and W3 are reported by the SDK but are internal — `awg.configure` with `channel=2` raises `ValueError` on ADP2230 (channel exceeds `user_awg_count=1`, rejected by channel validation before any pin claim).
-- Every `awg.start` routes through `device.gate_output` and is logged to `dwf-safety.log`. If the safety policy rejects the amplitude (above `awg_max_amplitude_v` set at `waveforms.open`), a `SafetyViolation` error is returned.
+- Updating a running channel briefly stops output. A failed update leaves it stopped until you explicitly restart it.
+- Every `awg.start` routes through `device.gate_output` and is logged to `dwf-safety.log`. If the safety policy rejects the peak output (`|offset_v| + amplitude_v` above `awg_max_amplitude` set at `waveforms.open`; for DC, `|offset_v|` alone), a `SafetyViolation` error is returned.
 
 ---
 id: time-domain:power-dut
@@ -162,7 +163,7 @@ For output:
 
 For input:
 1. `dio.set_direction` — set `direction` to `"in"` (high-impedance).
-2. `dio.read` — returns the current logic level of the pin.
+2. `dio.read` — returns the current logic level without changing the direction. You can also read a driven pin directly. Switching to input releases its driver and claim. While a pin is driven, `logic.capture` and `logic.record_start` cannot claim it; use `dio.read`, or jumper it to a free pin and capture that.
 
 For pull resistors:
 - `dio.set_pull` — set `pin` and `mode` (`"up"`, `"down"`, `"none"`, `"keeper"`). **ADP2230 bank-global pull caveat:** on the ADP2230, this applies to all 16 pins in the bank (see bench reference).
