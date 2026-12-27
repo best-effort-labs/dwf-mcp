@@ -37,14 +37,14 @@ tools: [waveforms.open, waveforms.list_pins, i2c.configure, i2c.scan, i2c.write,
 **Interpretation:**
 
 - `i2c.scan` returns `{"found": [address, ...], "count": N}` — an empty `found` means no devices responded (check wiring and pull-ups).
-- `i2c.write` returns `{"address", "ack", "nak_count"}`; `i2c.read` and `i2c.write_read` return `{"address", "data", "data_hex"}`.
+- `i2c.write` returns `{"address", "ack", "nak_count"}`; `i2c.read` and `i2c.write_read` add `"data"` and `"data_hex"`. If `ack` is false, the device didn't answer and `data` is empty.
 - `i2c.write_read` is the most common pattern: write 1–2 register-address bytes, read back N data bytes.
 
 **Gotchas:**
 
 - `i2c.scan` requires `i2c.configure` first — calling it without configuration raises `InstrumentNotConfigured`.
 - I2C lines must be pulled high (either external pull-ups or `pullups=true`). Without pull-ups, SCL and SDA float and every transaction fails with a timeout.
-- The I2C engine claims `i2c_engine`; a concurrent `sniff.i2c` (engine-mode) would also claim `i2c_engine` and conflict. Use `sniff.i2c_start` (observe-mode DigitalIn) for concurrent sniffing — see the sniff recipe below.
+- The I2C engine claims `i2c_engine`; a concurrent `sniff.i2c` (engine-mode) would also claim `i2c_engine` and conflict. `sniff.i2c_start` cannot see this device's own I2C traffic either — see the sniff recipe below.
 
 ---
 id: protocols:i2c-sniff
@@ -55,7 +55,7 @@ tools: [waveforms.open, waveforms.list_pins, sniff.i2c, sniff.i2c_start, sniff.i
 
 **Goal / when to use:** Observe I2C transactions on a live bus without disturbing it. Two modes: blocking one-shot (`sniff.i2c` for short known-duration captures) and async observe-mode (`sniff.i2c_start/status/stop` for longer or concurrent captures).
 
-The **async observe-mode** (`sniff.i2c_start`) uses the DigitalIn engine rather than the protocol engine — it can therefore coexist with a concurrent `i2c.configure` active master on the same wires (see README example 2). The blocking mode (`sniff.i2c`) uses the protocol engine and cannot run concurrently.
+The **async observe-mode** (`sniff.i2c_start`) records the raw lines with DigitalIn. Use it to watch another master: I2C transfers by this device take over DigitalIn, and the sniff then records nothing. The blocking mode (`sniff.i2c`) uses the protocol engine and cannot run concurrently.
 
 **Preflight:** `waveforms.open`; SDA and SCL pins connected to the bus.
 
@@ -65,10 +65,10 @@ The **async observe-mode** (`sniff.i2c_start`) uses the DigitalIn engine rather 
 
 1. `sniff.i2c` — `sda_pin`, `scl_pin`, `clock_hz`, `duration_s`. Blocks for `duration_s`, then returns decoded transactions + Parquet artifact path.
 
-**Tools + sequence — async observe-mode (with concurrent active master):**
+**Tools + sequence — async observe-mode:**
 
 1. `sniff.i2c_start` — `sda_pin`, `scl_pin`, `clock_hz`, `max_duration_s`, optional `stream_decode` (true to decode live in chunks, removing the 32 MB raw-sample cap). Returns `{"sniff_id": "..."}`.
-2. (Meanwhile, optionally) `i2c.configure` + `i2c.scan` / `i2c.write` / `i2c.read` — these use the protocol engine and do not conflict with the DigitalIn-based sniff.
+2. (Meanwhile) let the other master run its transactions.
 3. `sniff.i2c_status` — poll with `sniff_id`; returns `{"done": bool, "samples_received": int, "lost_samples": int}`.
 4. `sniff.i2c_stop` — stop and return decoded transactions + Parquet artifact. (Or let `max_duration_s` expire; `sniff.i2c_status` reports `done=true` when it finishes.)
 
@@ -82,7 +82,7 @@ The **async observe-mode** (`sniff.i2c_start`) uses the DigitalIn engine rather 
 
 **Gotchas:**
 
-- `sniff.i2c` (engine-mode, blocking) cannot run concurrently with `i2c.configure` (both claim `i2c_engine`). Use `sniff.i2c_start` for concurrent capture.
+- `sniff.i2c` (engine-mode, blocking) cannot run concurrently with `i2c.configure` (both claim `i2c_engine`).
 - `stream_decode: true` bypasses the 32 MB raw-sample cap — use for captures longer than a few seconds at typical I2C rates.
 - `lost_samples > 0` means the record buffer overflowed. Reduce `max_duration_s` or `sample_rate_hz`, or use `stream_decode: true`.
 
@@ -228,7 +228,7 @@ tools: [waveforms.open, waveforms.list_pins, sniff.uart, sniff.uart_start, sniff
 
 **Interpretation:** The Parquet output has columns for byte value, timestamp, and any framing errors (parity error, stop-bit error). A run of framing errors at a consistent pattern usually means a baud rate mismatch.
 
-**Gotchas:** The blocking `sniff.uart` and the async `sniff.uart_start` both observe on the RX pin; they can coexist with a concurrent UART active master on the TX pin (the engines use separate hardware blocks).
+**Gotchas:** The blocking `sniff.uart` and the async `sniff.uart_start` both observe on the RX pin; `sniff.uart_start` also captures this device's own UART sends. `uart.read` returns nothing after a sniff: call `uart.configure` again first.
 
 ---
 id: protocols:can-master
@@ -252,15 +252,16 @@ tools: [waveforms.open, waveforms.list_pins, can.configure, can.send, can.receiv
 
 1. `can.configure` — `tx_pin`, `rx_pin`, `bit_rate` (e.g. 500000 for 500 kbit/s standard, 1000000 for 1 Mbit/s).
 2. `can.send` — `id` (11-bit standard or 29-bit extended), `data` (byte list, up to 8 bytes), `extended` (true for 29-bit IDs). Transmits one CAN frame.
-3. `can.receive` — `timeout_s`. Blocks until one CAN frame arrives (or timeout); returns `{"id": int, "data": [...], "data_hex": str, "extended": bool, "error_count": int}`.
+3. `can.receive` — `timeout_s`. Blocks until one CAN frame arrives (or timeout); returns `{"id": int, "data": [...], "data_hex": str, "extended": bool, "error": str or null, "error_count": 0 or 1}`.
 
 **Formulae:** CAN bit time = `1 / bit_rate`; a standard 8-byte frame takes roughly 130 bit times (start, 11-bit ID, control, 8×8 data bits, CRC, ACK, end-of-frame).
 
-**Interpretation:** `can.receive` returns one frame per call. For multi-frame traffic, call `can.receive` in a loop. `error_count > 0` indicates bus errors (stuffing error, CRC error) — typically a wiring fault, missing termination, or bit-rate mismatch.
+**Interpretation:** `can.receive` returns one frame per call. For multi-frame traffic, call `can.receive` in a loop. `error` is null for a good frame; `"bit stuffing"` or `"CRC"` means the frame was damaged — typically a wiring fault, missing termination, or bit-rate mismatch.
 
 **Gotchas:**
 
 - CAN requires a transceiver for electrically compliant CANH/CANL differential signaling on real bus lengths. For short breadboard loopback tests the single-ended DIO-to-DIO connection works without a transceiver.
+- The SDK can hold back a received frame until there is more bus activity. If `can.receive` times out on a frame you expect, `sniff.can_start` shows what was on the wire.
 - Bit rate must match across all nodes on the bus exactly — even a 1% mismatch will cause persistent errors at long frame lengths.
 
 ---
@@ -296,5 +297,5 @@ tools: [waveforms.open, waveforms.list_pins, sniff.can, sniff.can_start, sniff.c
 
 **Gotchas:**
 
-- The blocking `sniff.can` uses the CAN protocol engine (claims it exclusively). The async `sniff.can_start` uses observe-mode DigitalIn and can coexist with a concurrent `can.configure` active master on the same wires — the two engines are independent.
+- The blocking `sniff.can` uses the CAN protocol engine (claims it exclusively). The async `sniff.can_start` uses observe-mode DigitalIn and also captures this device's own CAN sends. `can.receive` returns nothing after a sniff: call `can.configure` again first.
 - For a live bus with a real transceiver, ensure the AD3 RX pin is connected to the transceiver's RXD output, not directly to CANH or CANL.

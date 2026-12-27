@@ -113,7 +113,7 @@ class Spectrum(Instrument):
             power = None
             for _ in range(cfg["averaging"]):
                 samples = self._acquire(be, ch, n_ch)
-                res = compute_spectrum(samples, cfg["sample_rate_hz"],
+                res = compute_spectrum(samples, be.scope_sample_rate_get(),
                                        window=cfg["window"], amplitude=cfg["amplitude"])
                 if template is None:
                     template = res
@@ -127,6 +127,7 @@ class Spectrum(Instrument):
         result.magnitude_v = np.sqrt(power / cfg["averaging"])
         with np.errstate(divide="ignore"):
             result.magnitude_dbv = 20.0 * np.log10(np.maximum(result.magnitude_v, 1e-15))
+        cfg = {**cfg, "sample_rate_hz": result.sample_rate_hz}
         return self._write(result, cfg, cfg["buffer_size"], output_path, description,
                            source="measure")
 

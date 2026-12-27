@@ -135,10 +135,12 @@ class DwfBackend(ABC):
     def i2c_write(self, address: int, data: bytes) -> int:
         raise NotImplementedError
 
-    def i2c_read(self, address: int, length: int) -> bytes:
+    def i2c_read(self, address: int, length: int) -> tuple[bytes, int]:
         raise NotImplementedError
 
-    def i2c_write_read(self, address: int, write_data: bytes, read_length: int) -> bytes:
+    def i2c_write_read(
+        self, address: int, write_data: bytes, read_length: int
+    ) -> tuple[bytes, int]:
         raise NotImplementedError
 
     # AWG (AnalogOut) — added in stage 3a.
@@ -202,6 +204,10 @@ class DwfBackend(ABC):
     def logic_configure(
         self, pin_mask: int, sample_rate_hz: float, buffer_size: int
     ) -> None:
+        raise NotImplementedError
+
+    def logic_sample_rate_get(self) -> float:
+        """Actual rate of the last configure: the device rounds it to a clock divider."""
         raise NotImplementedError
 
     def logic_set_trigger(
@@ -339,5 +345,6 @@ class DwfBackend(ABC):
         duration_s: float,
         poll_interval_s: float,
     ) -> list[tuple[float, int, bytes, bool, int]]:
-        """Returns list of (timestamp_s, frame_id, data, extended, error_count)."""
+        """Returns list of (timestamp_s, frame_id, data, extended, error_code).
+        error_code: 0 = good frame, 2 = bit stuffing error, 3 = CRC error.."""
         raise NotImplementedError

@@ -66,7 +66,8 @@ def test_read_returns_bytes_hex(i2c: I2C) -> None:
     i2c.device.backend.set_i2c_reads({0x50: b"\xde\xad"})  # type: ignore[attr-defined]
     i2c.configure(sda_pin="dio0", scl_pin="dio1", clock_hz=100_000)
     result = i2c.read(address=0x50, length=2)
-    assert result == {"address": 0x50, "data_hex": "dead", "data": [0xde, 0xad]}
+    assert result == {"address": 0x50, "ack": True, "nak_count": 0,
+                      "data_hex": "dead", "data": [0xde, 0xad]}
 
 
 def test_write_read_combined(i2c: I2C) -> None:
@@ -120,3 +121,14 @@ def test_configure_backend_failure_releases_pins(i2c: I2C, monkeypatch) -> None:
         i2c.configure(sda_pin="dio0", scl_pin="dio1", clock_hz=100_000)
     assert i2c.device.allocator.claimed_pins() == {}
     assert i2c._configured is False  # noqa: SLF001
+
+
+def test_read_from_a_missing_device_returns_no_data(i2c: I2C) -> None:
+    """The engine fills the buffer with 0xFF either way, which looks like real data."""
+    i2c.device.backend.set_i2c_reads({0x50: b"\x01"})  # type: ignore[attr-defined]
+    i2c.configure(sda_pin="dio0", scl_pin="dio1", clock_hz=100_000)
+    assert i2c.read(address=0x50, length=1)["ack"] is True
+    for result in (i2c.read(address=0x51, length=1),
+                   i2c.write_read(address=0x51, write=[0], read_length=1)):
+        assert result["ack"] is False and result["nak_count"] == 1
+        assert result["data"] == [] and result["data_hex"] == ""

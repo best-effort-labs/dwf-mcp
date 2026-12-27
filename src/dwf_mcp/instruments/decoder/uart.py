@@ -175,6 +175,9 @@ class UartDecoder(Decoder):
             # correctly decoded. Don't advance `consumed` past the actual
             # buffer length — the next chunk will pick up from the true
             # boundary and re-scan any trailing samples that DO exist.
-            i = min(int(start_i + samples_per_bit * total_bits_needed), n)
+            # After a good frame, look for the next start bit from the middle of the stop
+            # bit: a slightly fast transmitter begins it before our stop bit ends.
+            frame_bits = total_bits_needed - (0 if fram_err else 0.5)
+            i = min(int(start_i + samples_per_bit * frame_bits), n)
             consumed = i
         return frames, consumed

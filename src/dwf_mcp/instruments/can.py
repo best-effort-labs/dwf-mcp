@@ -39,6 +39,11 @@ CAN_RECEIVE_SCHEMA: dict[str, Any] = {
 }
 
 
+def can_error_name(code: int) -> str | None:
+    """Name a backend CAN error code (0 = good frame)."""
+    return {0: None, 2: "bit stuffing", 3: "CRC"}.get(code, f"unknown ({code})")
+
+
 class CAN(Instrument):
     name = "can"
     tools: ClassVar[dict[str, tuple[str, dict[str, Any]]]] = {
@@ -95,16 +100,18 @@ class CAN(Instrument):
     def receive(self, timeout_s: float = 1.0) -> dict[str, Any]:
         self._require_configured()
         self.device.gate_protocol("can.receive")
-        frame_id, data, extended, error_count = self.device.backend.can_receive(timeout_s)
+        frame_id, data, extended, code = self.device.backend.can_receive(timeout_s)
+        error = can_error_name(code)
         if frame_id is None:
             return {"id": None, "data": [], "data_hex": "", "extended": False,
-                    "error_count": error_count}
+                    "error": None, "error_count": 0}
         return {
             "id": frame_id,
             "data": list(data),
             "data_hex": data.hex(),
             "extended": extended,
-            "error_count": error_count,
+            "error": error,
+            "error_count": 1 if error else 0,
         }
 
     def release(self) -> None:

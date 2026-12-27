@@ -1119,3 +1119,13 @@ def test_check_memory_cap_allows_within_real_budget() -> None:
     from dwf_mcp.instruments._async_sniff import check_memory_cap
 
     check_memory_cap(sample_rate_hz=1_000_000, max_duration_s=1.0, n_pins=1)
+
+
+def test_sniff_can_names_the_error(sniff: Sniff) -> None:
+    import pyarrow.parquet as pq
+    fake: FakeBackend = sniff.device.backend  # type: ignore
+    fake.set_can_sniff_frames([(0.1, 1, b"", False, 0), (0.2, 2, b"", False, 3)])
+    result = asyncio.run(sniff.can(rx_pin="dio0", bitrate=500_000, duration_s=0.01))
+    assert result["error_count"] == 1
+    rows = pq.read_table(result["artifact_path"]).to_pylist()
+    assert [(r["error"], r["error_type"]) for r in rows] == [(False, None), (True, "CRC")]

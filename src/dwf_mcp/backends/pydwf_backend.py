@@ -47,6 +47,11 @@ def _safe_int_call(fn: Any) -> int:
         return 0
 
 
+def _can_error_code(status: int) -> int:
+    """SDK status: 1 = good frame, 2 = bit stuffing error, 3 = CRC error."""
+    return 0 if status == 1 else int(status)
+
+
 class PydwfBackend(DwfBackend):
     """Backend backed by pydwf / libdwf. Requires pydwf installed (a hard dep)."""
 
@@ -69,7 +74,7 @@ class PydwfBackend(DwfBackend):
         self._configs: list[DeviceConfig] = []
         # Logic sample bits (16 or 32), set by logic_configure/logic_record_configure.
         self._logic_sample_bits: int = 16
-        # Achieved logic sample rate (Hz), set by logic_configure; used by the
+        # Achieved logic sample rate (Hz), set by every logic configure; used by the
         # trigger path to convert a position in seconds to a sample count.
         self._logic_sample_rate_hz: float = 0.0
 
@@ -461,17 +466,19 @@ class PydwfBackend(DwfBackend):
         # pydwf FDwfDigitalI2cWrite expects an 8-bit address (7-bit addr << 1).
         return int(self._i2c.write(address << 1, list(data)))
 
-    def i2c_read(self, address: int, length: int) -> bytes:
+    def i2c_read(self, address: int, length: int) -> tuple[bytes, int]:
         self._protocol_drives("i2c", *self._i2c_pins)
         # Returns Tuple[int, List[int]]: (nak, data).
-        _nak, rx = self._i2c.read(address << 1, length)
-        return bytes(rx)
+        nak, rx = self._i2c.read(address << 1, length)
+        return bytes(rx), int(nak)
 
-    def i2c_write_read(self, address: int, write_data: bytes, read_length: int) -> bytes:
+    def i2c_write_read(
+        self, address: int, write_data: bytes, read_length: int
+    ) -> tuple[bytes, int]:
         self._protocol_drives("i2c", *self._i2c_pins)
         # Returns Tuple[int, List[int]]: (nak, data).
-        _nak, rx = self._i2c.writeRead(address << 1, list(write_data), read_length)
-        return bytes(rx)
+        nak, rx = self._i2c.writeRead(address << 1, list(write_data), read_length)
+        return bytes(rx), int(nak)
 
     def i2c_spy_start(self) -> None:
         self._i2c.spyStart()
@@ -741,17 +748,19 @@ class PydwfBackend(DwfBackend):
     ) -> None:
         from pydwf import DwfAcquisitionMode
         din = self._digital_in
+        din.reset()  # an I2C transfer leaves a trigger that never fires
         clock = float(din.internalClockInfo())
         divider = max(1, round(clock / sample_rate_hz))
         din.dividerSet(divider)
+        self._logic_sample_rate_hz = clock / divider
         sample_bits = 32 if pin_mask >> 16 else 16
         din.sampleFormatSet(sample_bits)
         din.bufferSizeSet(buffer_size)
         din.acquisitionModeSet(DwfAcquisitionMode.Single)
         self._logic_sample_bits = sample_bits
-        # Achieved (post-divider) rate; the trigger path needs it to convert a
-        # position in seconds to a sample count.
-        self._logic_sample_rate_hz = clock / divider
+
+    def logic_sample_rate_get(self) -> float:
+        return self._logic_sample_rate_hz
 
     def logic_set_trigger(
         self, source: str, pin_idx: int | None, level: float | None,
@@ -811,9 +820,12 @@ class PydwfBackend(DwfBackend):
 
         from pydwf import DwfAcquisitionMode
         din = self._digital_in
+        din.reset()  # an I2C transfer leaves a trigger that never fires
         clock = float(din.internalClockInfo())
-        divider = max(1, round(clock / sample_rate_hz))
+        # Round towards faster: a slower rate could drop below what a decoder needs.
+        divider = max(1, int(clock / sample_rate_hz))
         din.dividerSet(divider)
+        self._logic_sample_rate_hz = clock / divider
         sample_bits = 32 if pin_mask >> 16 else 16
         din.sampleFormatSet(sample_bits)
         self._logic_sample_bits = sample_bits
@@ -983,7 +995,7 @@ class PydwfBackend(DwfBackend):
         self._protocol_drives("uart", tx_idx)
         uart.rateSet(baud_rate)
         uart.bitsSet(data_bits)
-        parity_map = {"none": 0, "odd": 1, "even": 2}
+        parity_map = {"none": 0, "even": 1, "odd": 2}
         uart.paritySet(parity_map[parity])
         uart.stopSet(stop_bits)
         if tx_idx is not None:
@@ -1029,7 +1041,7 @@ class PydwfBackend(DwfBackend):
         uart.reset()
         uart.rateSet(baud)
         uart.bitsSet(data_bits)
-        parity_map = {"none": 0, "odd": 1, "even": 2}
+        parity_map = {"none": 0, "even": 1, "odd": 2}
         uart.paritySet(parity_map[parity])
         uart.stopSet(stop_bits)
         uart.polaritySet(polarity)
@@ -1071,9 +1083,10 @@ class PydwfBackend(DwfBackend):
         self._protocol_drives("can", tx_idx)
         can.rateSet(bit_rate)
         can.txSet(tx_idx)
+        can.tx(-1, False, False, b"")  # ID -1 sends nothing, only drives the idle level
         _time.sleep(0.010)   # let TX settle to CAN idle before enabling RX
         can.rxSet(rx_idx)
-        can.rx()             # prime the receive buffer
+        can.rx(0)            # a zero-size read starts reception
         _time.sleep(0.010)
 
     def can_send(self, id: int, data: bytes, extended: bool) -> None:
@@ -1085,7 +1098,7 @@ class PydwfBackend(DwfBackend):
         while time.monotonic() < deadline:
             frame_id, ext, remote, data, status = self._can.rx()
             if status:
-                return frame_id, bytes(data), bool(ext), status
+                return frame_id, bytes(data), bool(ext), _can_error_code(status)
             wait_for_hardware(0.001)
         return None, b"", False, 0
 
@@ -1101,7 +1114,7 @@ class PydwfBackend(DwfBackend):
         can.reset()
         can.rateSet(bitrate)
         can.rxSet(rx_pin_idx)
-        can.rx()             # prime buffer
+        can.rx(0)            # a zero-size read starts reception
         try:
             wait_for_hardware(0.010)
             frames: list[tuple[float, int, bytes, bool, int]] = []
@@ -1111,7 +1124,9 @@ class PydwfBackend(DwfBackend):
                 frame_id, ext, _remote, data, status = can.rx()
                 if status:
                     ts = time.monotonic() - start_t
-                    frames.append((ts, int(frame_id), bytes(data), bool(ext), int(status)))
+                    frames.append(
+                        (ts, int(frame_id), bytes(data), bool(ext), _can_error_code(status))
+                    )
                     wait_for_hardware(0)
                 else:
                     wait_for_hardware(poll_interval_s)

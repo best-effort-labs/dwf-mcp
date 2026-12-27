@@ -174,9 +174,9 @@ The LLM can then load the npz and reason about the waveform, or call further too
 
 The npz carries gain (dB) and phase (deg) per frequency; the agent reads off the slope and resonance directly, and the −3 dB corner via the cookbook's validated `bode_f3db` formula. `impedance.configure`/`measure` follow the same shape (add a series reference resistor) and return `|Z|`, phase, and the derived R/X, C/L, Q/D — see `dwf://cookbook/freq-domain` for the recipes and the math.
 
-### 3. Sniff an I2C bus concurrently with active master
+### 3. Sniff an I2C bus driven by another master
 
-`sniff.i2c_start/stop` (observe-mode) uses DigitalIn, while `i2c.scan/write/read` use the protocol engine — they don't conflict on the same wires.
+`sniff.i2c_start/stop` records in the background while your board talks to its own sensors. It can't see I2C traffic from the WaveForms device itself.
 
 ```jsonc
 {"name": "waveforms_open", "arguments": {}}
@@ -188,11 +188,7 @@ The npz carries gain (dB) and phase (deg) per frequency; the agent reads off the
 }}
 // → {"sniff_id": "..."}
 
-// Meanwhile, fire an active master scan on the SAME wires.
-{"name": "i2c_configure", "arguments": {
-  "sda_pin": "dio0", "scl_pin": "dio1", "clock_hz": 100000
-}}
-{"name": "i2c_scan", "arguments": {}}
+// Meanwhile, let your board run its I2C transactions.
 
 // Stop the sniff, get back the decoded transactions.
 {"name": "sniff_i2c_stop", "arguments": {"sniff_id": "..."}}

@@ -140,6 +140,7 @@ class FakeBackend(DwfBackend):
         self._awg_freq: dict[int, float] = {}     # last configured freq per channel
         self._awg_amp: float = 0.0                # last configured amplitude
         self._awg_started_channel: int | None = None  # last awg_start channel
+        self._logic_sample_rate: float = 0.0
         self._scope_sample_rate: float = 0.0      # last set_acquisition rate
         self._scope_buffer: int = 0               # last set_acquisition buffer
         self._bode_sim: _BodeSim | None = None    # set by set_bode_sim (Task 4)
@@ -404,16 +405,22 @@ class FakeBackend(DwfBackend):
         self.i2c_calls.append(("write", {"address": address, "data": data}))
         return 0 if self._i2c_acks.get(address, False) else 1
 
-    def i2c_read(self, address: int, length: int) -> bytes:
+    def i2c_read(self, address: int, length: int) -> tuple[bytes, int]:
         self.i2c_calls.append(("read", {"address": address, "length": length}))
-        canned = self._i2c_reads.get(address, b"")
-        return canned[:length]
+        return self._i2c_read_result(address, length)
 
-    def i2c_write_read(self, address: int, write_data: bytes, read_length: int) -> bytes:
+    def i2c_write_read(
+        self, address: int, write_data: bytes, read_length: int
+    ) -> tuple[bytes, int]:
         self.i2c_calls.append(("write_read", {
             "address": address, "write_data": write_data, "read_length": read_length,
         }))
-        return self._i2c_reads.get(address, b"")[:read_length]
+        return self._i2c_read_result(address, read_length)
+
+    def _i2c_read_result(self, address: int, length: int) -> tuple[bytes, int]:
+        if address in self._i2c_reads:
+            return self._i2c_reads[address][:length], 0
+        return b"\xff" * length, 1  # nothing answered
 
     # Test helpers
     def set_i2c_acks(self, acks: dict[int, bool]) -> None:
@@ -519,9 +526,13 @@ class FakeBackend(DwfBackend):
 
     # --- Logic buffer-mode (DigitalIn) ---
 
+    def logic_sample_rate_get(self) -> float:
+        return self._logic_sample_rate
+
     def logic_configure(
         self, pin_mask: int, sample_rate_hz: float, buffer_size: int
     ) -> None:
+        self._logic_sample_rate = sample_rate_hz
         self.logic_calls.append(("configure", {
             "pin_mask": pin_mask, "sample_rate_hz": sample_rate_hz, "buffer_size": buffer_size,
         }))
@@ -563,6 +574,7 @@ class FakeBackend(DwfBackend):
     def logic_record_configure(
         self, pin_mask: int, sample_rate_hz: float, duration_s: float
     ) -> None:
+        self._logic_sample_rate = sample_rate_hz
         self.logic_calls.append(("record_configure", {
             "pin_mask": pin_mask, "sample_rate_hz": sample_rate_hz, "duration_s": duration_s,
         }))
@@ -726,9 +738,9 @@ class FakeBackend(DwfBackend):
 
     # Test helper
     def set_can_canned_frame(
-        self, id: int | None, data: bytes, extended: bool, error_count: int
+        self, id: int | None, data: bytes, extended: bool, error_code: int
     ) -> None:
-        self._can_canned_frame = (id, data, extended, error_count)
+        self._can_canned_frame = (id, data, extended, error_code)
 
     # --- Sniff (stage 4) ---
 
@@ -782,6 +794,7 @@ class FakeBackend(DwfBackend):
         sample_rate_hz: float,
         duration_s: float,
     ) -> None:
+        self._scope_sample_rate = sample_rate_hz
         self.scope_record_calls.append(("scope_record_configure", {
             "channels": channels, "range_v": range_v, "offset_v": offset_v,
             "coupling": coupling, "sample_rate_hz": sample_rate_hz,

@@ -1,10 +1,7 @@
 """CAN hardware smoke test.
 
-The AD3 Protocol CAN requires an external CAN transceiver and a second CAN node
-to complete the ACK handshake; direct GPIO loopback does not decode frames.
-
-This test verifies the TX path only: configure CAN, send a frame, and capture
-the DIO0 output with DigitalIn to confirm a frame was transmitted (> 10 transitions).
+TX: send a frame and capture DIO0 with DigitalIn (> 10 transitions).
+Loopback: wire DIO0 to DIO1 and receive the frame. No transceiver or ACK is needed.
 """
 from __future__ import annotations
 
@@ -63,3 +60,21 @@ def test_can_tx_frame_activity(app) -> None:
         f"Expected ≥10 transitions on DIO0 (CAN frame activity), got {transitions}. "
         "Check that CAN TX is wired to DIO0."
     )
+
+
+@pytest.mark.hardware
+@pytest.mark.requires(instruments={"can"})
+@pytest.mark.jumperless(connections={"loop": ("DIO0", "DIO1")})
+def test_can_loopback_receives_a_good_frame(app, jumperless) -> None:
+    if jumperless is None:
+        pytest.skip("Jumperless not available - needs DIO0 wired to DIO1")
+
+    async def loop() -> dict:
+        await app.call_tool("can.configure", {
+            "tx_pin": "dio0", "rx_pin": "dio1", "bit_rate": 125_000,
+        })
+        await app.call_tool("can.send", {"id": 0x123, "data": [1, 2, 3]})
+        return await app.call_tool("can.receive", {"timeout_s": 0.5})
+
+    result = asyncio.run(loop())
+    assert (result["id"], result["data"], result["error"]) == (0x123, [1, 2, 3], None)

@@ -19,14 +19,13 @@ except ImportError:
 
 def _compute_timescale(sample_rate_hz: float) -> tuple[str, int]:
     """Return (timescale_str, time_scale_factor) for the given sample rate."""
-    period_s = 1.0 / sample_rate_hz
-    if period_s < 1e-9:
-        return "1 ps", int(round(period_s * 1e12))
-    if period_s < 1e-6:
-        return "1 ns", int(round(period_s * 1e9))
-    if period_s < 1e-3:
-        return "1 us", int(round(period_s * 1e6))
-    return "1 ms", int(round(period_s * 1e3))
+    # Use the coarsest unit that holds the sample period exactly: rounding it would
+    # stretch the whole capture.
+    period_ps = max(1, round(1e12 / sample_rate_hz))
+    for unit, size in (("ms", 10**9), ("us", 10**6), ("ns", 10**3)):
+        if period_ps % size == 0:
+            return f"1 {unit}", period_ps // size
+    return "1 ps", period_ps
 
 
 def write(

@@ -116,3 +116,12 @@ def test_vcd_stream_writer_missing_package_raises(
     monkeypatch.setattr(vw, "HAS_VCD", False)
     with pytest.raises(ImportError, match="pyvcd"):
         vw.VcdStreamWriter(tmp_path / "out.vcd", ["a"], 1_000_000.0)
+
+
+@pytest.mark.parametrize("divider", [1, 3, 33, 150, 2604, 100_000])
+def test_timescale_is_exact_for_every_clock_divider(divider: int) -> None:
+    """1.5 us samples were written as 2 us steps, stretching the capture by a third."""
+    from dwf_mcp.vcd_writer import _compute_timescale
+    timescale, factor = _compute_timescale(100e6 / divider)
+    unit = {"ps": 1e-12, "ns": 1e-9, "us": 1e-6, "ms": 1e-3}[timescale.split()[1]]
+    assert factor * unit == pytest.approx(divider / 100e6, rel=1e-9)

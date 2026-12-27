@@ -50,7 +50,7 @@ One-liner per tool, sourced from `TOOL_DESCRIPTIONS` in `tool_descriptions.py`.
 | `bode.measure` | Run the configured Bode sweep (AWG sine + ratiometric scope capture at each frequency) and return gain/phase vs. frequency as an NPZ artifact. |
 | `can.configure` | Configure the CAN protocol engine on two DIO pins with a given bit rate — must be called before can.send or can.receive. |
 | `can.send` | Transmit a single CAN frame (standard or extended ID, up to 8 data bytes) on the configured CAN bus. |
-| `can.receive` | Block until one CAN frame arrives on the configured bus (or timeout) and return its ID, data, and error count. |
+| `can.receive` | Block until one CAN frame arrives on the configured bus (or timeout) and return its ID, data, and any frame error. |
 | `decoder.can` | Decode a CAN bus from an existing logic capture NPZ artifact and write a Parquet file of frames with IDs and data. |
 | `decoder.i2c` | Decode I2C transactions from an existing logic capture NPZ artifact and write a Parquet file of address/data records. |
 | `decoder.spi` | Decode SPI transactions from an existing logic capture NPZ artifact and write a Parquet file of transferred bytes. |
@@ -63,7 +63,7 @@ One-liner per tool, sourced from `TOOL_DESCRIPTIONS` in `tool_descriptions.py`.
 | `dio.set_voltage` | Set the DIO logic voltage level (e.g. 1.8 V, 3.3 V) for the digital I/O bank on devices that support adjustable I/O voltage. |
 | `dmm.measure` | Take a high-accuracy averaged DC or AC voltage measurement on an analog input channel; returns mean, min, max, and RMS values. |
 | `i2c.configure` | Configure the I2C master engine on two DIO pins (SDA + SCL) with clock rate and optional software pull-ups — call before any i2c read/write. |
-| `i2c.read` | Read N bytes from an I2C peripheral at the given 7-bit address using the configured master engine. |
+| `i2c.read` | Read N bytes from an I2C peripheral at the given 7-bit address using the configured master engine; ack is false and data is empty if it didn't answer. |
 | `i2c.scan` | Scan all 7-bit I2C addresses and return responsive devices (requires i2c.configure first); use to discover peripherals on the bus. |
 | `i2c.write` | Write a byte array to an I2C peripheral at the given 7-bit address using the configured master engine. |
 | `i2c.write_read` | Perform a combined I2C write-then-read (register-read pattern) in a single bus transaction — typical for reading sensor registers. |

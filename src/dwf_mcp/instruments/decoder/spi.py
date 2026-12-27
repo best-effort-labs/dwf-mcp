@@ -6,18 +6,6 @@ import numpy as np
 
 from dwf_mcp.instruments.decoder.base import Decoder, SpiTransaction
 
-# (CPOL, CPHA) -> sample on rising edge?
-# Convention follows the test generator: active_clk = 1 - cpol.
-# Data is stable during the active phase; sampling occurs on entry into active.
-# CPOL=0 → active=HIGH → entry edge is RISING  → sample_on_rising=True  (modes 0 and 1)
-# CPOL=1 → active=LOW  → entry edge is FALLING → sample_on_rising=False (modes 2 and 3)
-_SAMPLE_ON_RISING: dict[tuple[int, int], bool] = {
-    (0, 0): True,
-    (0, 1): True,
-    (1, 0): False,
-    (1, 1): False,
-}
-
 
 class SpiDecoder(Decoder):
     """Software SPI decoder for raw DigitalIn captures.
@@ -49,7 +37,8 @@ class SpiDecoder(Decoder):
         self._sample_rate_hz = sample_rate_hz
         cpol = mode >> 1
         cpha = mode & 1
-        self._sample_on_rising = _SAMPLE_ON_RISING[(cpol, cpha)]
+        # Data is valid at the first clock edge for CPHA=0, at the second for CPHA=1.
+        self._sample_on_rising = cpol == cpha
         self._word_size = word_size
         self._bit_order = bit_order
         self._clk_col = pin_map["clk"]

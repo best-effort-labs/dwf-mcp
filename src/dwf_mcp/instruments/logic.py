@@ -160,10 +160,12 @@ class Logic(Instrument):
             raise
         self._config = {
             "pins": list(pins),
-            "sample_rate_hz": sample_rate_hz,
+            # The device rounds the rate to a whole clock divider.
+            "sample_rate_hz": self.device.backend.logic_sample_rate_get(),
             "buffer_size": buffer_size,
         }
-        return {"configured": True, "pins": pins}
+        return {"configured": True, "pins": pins,
+                "sample_rate_hz": self._config["sample_rate_hz"]}
 
     def set_trigger(
         self,
@@ -299,6 +301,12 @@ class Logic(Instrument):
         vcd_w: vcd_writer.VcdStreamWriter | None = None
         vcd_path: str | None = None
         try:
+            self.device.backend.logic_record_configure(
+                pin_mask=pin_mask,
+                sample_rate_hz=sample_rate_hz,
+                duration_s=duration_s,
+            )
+            sample_rate_hz = self.device.backend.logic_sample_rate_get()
             if format == "vcd":
                 if output_path:
                     resolved_path = Path(output_path)
@@ -310,11 +318,6 @@ class Logic(Instrument):
                 resolved_path.parent.mkdir(parents=True, exist_ok=True)
                 vcd_w = vcd_writer.VcdStreamWriter(resolved_path, pins, sample_rate_hz)
                 vcd_path = str(resolved_path)
-            self.device.backend.logic_record_configure(
-                pin_mask=pin_mask,
-                sample_rate_hz=sample_rate_hz,
-                duration_s=duration_s,
-            )
             self.device.backend.logic_record_arm()
         except Exception:
             if vcd_w is not None:
@@ -389,7 +392,7 @@ class Logic(Instrument):
             raise
 
         self._sessions[record_id] = session
-        return {"record_id": record_id}
+        return {"record_id": record_id, "sample_rate_hz": sample_rate_hz}
 
     def record_status(self, record_id: str) -> dict[str, Any]:
         session = self._sessions.get(record_id)

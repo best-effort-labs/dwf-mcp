@@ -55,7 +55,9 @@ def _can_bits(
 
 
 def _stuff(bits: list[int]) -> list[int]:
-    """Apply CAN bit-stuffing (insert opposite bit after 5 same)."""
+    """Apply CAN bit-stuffing (insert opposite bit after 5 same) up to the CRC. The last
+    10 bits (CRC delimiter, ACK, ACK delimiter, end of frame) are never stuffed."""
+    bits, tail = bits[:-10], bits[-10:]
     out: list[int] = []
     last = -1
     run = 0
@@ -70,7 +72,7 @@ def _stuff(bits: list[int]) -> list[int]:
         else:
             last = b
             run = 1
-    return out
+    return out + tail
 
 
 def _samples_from_bits(bits: list[int], bitrate: int, sample_rate_hz: float) -> np.ndarray:
@@ -326,3 +328,18 @@ def test_streaming_arbitrary_chunk_boundaries() -> None:
         out.extend(decoder.finalize())
         got_good = [(f.extended, f.frame_id) for f in out if not f.error]
         assert got_good == expected_good, f"cut={cut} ids {got_good} != {expected_good}"
+
+
+@pytest.mark.parametrize("ack", [0, 1])
+def test_decode_frames_at_the_minimum_gap(ack: int) -> None:
+    """The next frame may start 3 bits after the end-of-frame field."""
+    bits: list[int] = []
+    for i in range(5):
+        frame = _stuff(_can_bits(0x100 + i, bytes([i, 0xFF])))
+        frame[-9] = ack
+        bits += frame + [1] * 3
+    samples = _samples_from_bits(bits, bitrate=100_000, sample_rate_hz=2_000_000.0)
+    frames = CanDecoder().decode(
+        samples, {"rx": 0}, sample_rate_hz=2_000_000.0, bitrate=100_000)
+    assert [f.frame_id for f in frames] == [0x100 + i for i in range(5)]
+    assert not any(f.error for f in frames)

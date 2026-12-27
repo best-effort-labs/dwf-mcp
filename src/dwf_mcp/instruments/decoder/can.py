@@ -176,7 +176,9 @@ class CanDecoder(Decoder):
                 consumed = min(i, n)
                 continue
 
-            trailing = 1 + 1 + 1 + 7 + 3 + 4  # CRC delim + ACK + ACK delim + EOF + IFS + slack
+            # Skip the CRC delimiter, the ACK slot (which may be dominant) and half the ACK
+            # delimiter. The bus is then recessive until the next frame, however close.
+            trailing = 2.5
             advance = max(1, int(samples_per_bit * (bits_through_crc + trailing)))
             i = sof_i + advance
             consumed = min(i, n)
