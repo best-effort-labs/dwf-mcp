@@ -65,7 +65,8 @@ _BLOCKING_TOOLS = frozenset({
     "bode.measure", "impedance.measure", "spectrum.measure", "scope.capture",
     "logic.capture", "dmm.measure", "uart.read", "can.receive", "i2c.scan",
 })
-_OUTPUT_INSTRUMENTS = ("awg", "pattern", "dio", "supply", "spi", "i2c", "uart", "can")
+# Supply last: signals still driving an unpowered board feed current through its inputs.
+_OUTPUT_INSTRUMENTS = ("awg", "pattern", "dio", "spi", "i2c", "uart", "can", "supply")
 
 
 def _build_backend(name: str) -> DwfBackend:
@@ -374,7 +375,9 @@ class DwfMcpApp:
 
     async def _tool_close(self) -> dict[str, Any]:
         self._idle_policy = None
-        for name, instrument in list(self.instruments.items()):
+        for name, instrument in sorted(
+            self.instruments.items(), key=lambda item: item[0] == "supply"  # supply last
+        ):
             try:
                 instrument.release()
             except Exception:
@@ -399,8 +402,10 @@ class DwfMcpApp:
                 for name in _OUTPUT_INSTRUMENTS:
                     if name in self.instruments:
                         try:
+                            was_driving = self.instruments[name].is_driving()
                             self.instruments[name].disarm()
-                            self.device.log_output_timeout(name, timeout)
+                            if was_driving:
+                                self.device.log_output_timeout(name, timeout)
                         except Exception:
                             # Retain ownership and retry on the next watchdog tick.
                             disarmed_at = None

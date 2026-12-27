@@ -191,6 +191,9 @@ class DIO(Instrument):
         self.device.backend.dio_drive_set(bank=bank, amps=amps, slew=slew)
         return {"bank": bank, "milliamps": milliamps, "slew": slew}
 
+    def is_driving(self) -> bool:
+        return bool(self._drivers)
+
     def release(self) -> None:
         with contextlib.ExitStack() as stops:
             for bit in self._drivers.values():

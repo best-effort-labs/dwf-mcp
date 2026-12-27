@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
 from collections.abc import Callable
@@ -48,13 +49,19 @@ async def run_blocking(
             finally:
                 _active.reset(token)
 
-    task = asyncio.create_task(asyncio.to_thread(run))
+    # A plain future, not a task: loop shutdown cancels tasks but not the thread.
+    worker = asyncio.get_running_loop().run_in_executor(None, run)
     try:
-        return await asyncio.shield(task)
+        return await asyncio.shield(worker)
     except asyncio.CancelledError:
         cancelled.set()
         # MCP uses AnyIO cancellation scopes. Keep the device serialized until
         # even a non-interruptible SDK call returns and finally blocks finish.
         with CancelScope(shield=True):
-            await asyncio.gather(task, return_exceptions=True)
+            while not worker.done():
+                # wait() leaves the worker alone if this task is cancelled again.
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait({worker})
+        if not worker.cancelled():
+            worker.exception()  # mark it retrieved
         raise

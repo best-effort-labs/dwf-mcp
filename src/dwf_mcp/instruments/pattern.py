@@ -103,6 +103,9 @@ class Pattern(Instrument):
         self.device.backend.pattern_stop(bit_idx=bit_idx)
         return {"stopped": True, "pin": pin}
 
+    def is_driving(self) -> bool:
+        return bool(self._configured_pins)
+
     def release(self) -> None:
         with contextlib.ExitStack() as stops:
             for pin in self._configured_pins:

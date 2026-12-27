@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from dwf_mcp.policy import SafetyPolicy
 from dwf_mcp.server import DwfMcpApp, build_app, build_server
+from dwf_mcp.worker import run_blocking
 
 
 @pytest.fixture
@@ -385,3 +387,85 @@ async def test_cancel_sweep_keeps_status_responsive_and_stops_before_close(app):
         assert (await close)["closed"]
     assert backend.awg_calls[-1][0] == "stop"
     assert not app.device.allocator.claimed_pins()
+
+
+async def test_second_cancel_still_waits_for_the_worker():
+    lock, started, finish = threading.Lock(), threading.Event(), threading.Event()
+
+    def sdk_call() -> None:
+        started.set()
+        finish.wait(2)
+
+    call = asyncio.create_task(run_blocking(lock, sdk_call))
+    try:
+        await asyncio.to_thread(started.wait, 1)
+        for _ in range(2):
+            call.cancel()
+            await asyncio.sleep(0.02)
+        assert not call.done()  # the thread still owns the device
+        # Loop shutdown cancels every task, so nothing else may stand in for the thread.
+        assert asyncio.all_tasks() == {asyncio.current_task(), call}
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert not lock.locked()
+
+
+@pytest.mark.parametrize("how", ["watchdog", "close"])
+async def test_supply_switches_off_after_the_signals(app, monkeypatch, how):
+    """Signals left driving an unpowered board feed current through its inputs."""
+    monkeypatch.setenv("DWF_OUTPUT_TIMEOUT_S", "0.05" if how == "watchdog" else "0")
+    order = []
+    async with app.lifespan(None):
+        await app.call_tool("waveforms.open", {})
+        backend = app.device.backend
+        for method, name in (("supply_master_enable", "supply"), ("uart_reset", "uart"),
+                             ("awg_stop", "awg")):
+            real = getattr(backend, method)
+
+            def spy(*args, _real=real, _name=name, **kwargs):
+                order.append(_name)
+                return _real(*args, **kwargs)
+
+            monkeypatch.setattr(backend, method, spy)
+        await app.call_tool("supply.set", {"channel": "vpos", "voltage": 2})
+        await app.call_tool("supply.enable", {"channel": "vpos"})
+        await app.call_tool("uart.configure", {"baud_rate": 9600, "tx_pin": "dio1"})
+        await app.call_tool("awg.configure", {"channel": 1, "function": "Sine",
+                                              "frequency_hz": 1000, "amplitude_v": 1.0})
+        await app.call_tool("awg.start", {"channel": 1})
+        order.clear()
+        if how == "close":
+            await app.call_tool("waveforms.close", {})
+        else:
+            async with asyncio.timeout(2):
+                while "supply" not in order:
+                    await asyncio.sleep(0.01)
+        assert sorted(order) == ["awg", "supply", "uart"]
+        assert order[-1] == "supply"
+
+
+async def test_watchdog_logs_only_outputs_that_were_on(app, monkeypatch):
+    monkeypatch.setenv("DWF_OUTPUT_TIMEOUT_S", "0.05")
+    async with app.lifespan(None):
+        await app.call_tool("waveforms.open", {})
+        await app.call_tool("dio.read", {"pin": "dio0"})
+        await app.call_tool("supply.set", {"channel": "vpos", "voltage": 2})
+        await app.call_tool("dio.set_direction", {"pin": "dio1", "direction": "out"})
+        await app.call_tool("dio.set", {"pin": "dio1", "state": 1})
+        # A failing instrument makes the watchdog retry; the others must not be logged again.
+        await app.call_tool("uart.configure", {"baud_rate": 9600, "tx_pin": "dio2"})
+        real, fails = app.device.backend.uart_reset, iter([1, 1])
+
+        def flaky():
+            if next(fails, None):
+                raise RuntimeError("reset failed")
+            real()
+
+        monkeypatch.setattr(app.device.backend, "uart_reset", flaky)
+        await asyncio.sleep(0.5)
+    entries = [json.loads(line) for line in
+               (app.device.workspace / "dwf-safety.log").read_text().splitlines()]
+    names = [e["params"]["instrument"] for e in entries if e["kind"] == "output_timeout"]
+    assert names == ["dio", "uart"]

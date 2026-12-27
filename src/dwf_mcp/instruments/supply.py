@@ -156,6 +156,9 @@ class Supply(Instrument):
             for channel in self._enabled:
                 stops.callback(self.disable, channel)
 
+    def is_driving(self) -> bool:
+        return bool(self._enabled)
+
     def release(self) -> None:
         self.disarm()
         self.device.allocator.release("supply")

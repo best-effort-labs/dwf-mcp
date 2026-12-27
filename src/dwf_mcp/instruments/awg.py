@@ -230,6 +230,9 @@ class AWG(Instrument):
             for channel in self._configured_channels:
                 stops.callback(self.stop, channel)
 
+    def is_driving(self) -> bool:
+        return bool(self._running_channels)
+
     def release(self) -> None:
         self.disarm()
         self.device.allocator.release("awg")

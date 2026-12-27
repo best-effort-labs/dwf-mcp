@@ -27,6 +27,10 @@ class Instrument(ABC):
         """Stop idle outputs. Override if hardware retains staged settings."""
         self.release()
 
+    def is_driving(self) -> bool:
+        """True if outputs may be on. Protocol engines drive once configured."""
+        return bool(getattr(self, "_configured", False))
+
     def has_open_session(self) -> bool:
         """True while a background capture is running or its result is uncollected.
         The server will not idle-close the device then, since that would lose data."""
