@@ -10,7 +10,7 @@ The pitch in one line: given a wired-up circuit, an agent can generate a stimulu
 
 ## Not just tools — expertise
 
-Most MCP servers hand a model a pile of tool schemas and hope it figures out the rest. dwf-mcp also ships a **measurement cookbook**: 19 recipes that map an *intent* ("measure a filter's gain and phase", "sniff an I2C bus while a master is active", "find a component's impedance") to the exact tool sequence, the wiring, and the **validated math** for interpreting the result. It's served as MCP resources (`dwf://cookbook/*`), and every one of the 75 tools carries a one-line description. An agent gets the know-how to operate the bench, not just its API.
+Most MCP servers hand a model a pile of tool schemas and hope it figures out the rest. dwf-mcp also ships a **measurement cookbook**: 19 recipes that map an *intent* ("measure a filter's gain and phase", "sniff an I2C bus while a master is active", "find a component's impedance") to the exact tool sequence, the wiring, and the **validated math** for interpreting the result. It's served as MCP resources (`dwf://cookbook/*`), and every one of the 76 tools carries a one-line description. An agent gets the know-how to operate the bench, not just its API.
 
 ## What it can do
 
@@ -65,7 +65,7 @@ Quit Claude Desktop before editing its config, or your change may not be kept. S
 }
 ```
 
-- The server exposes 75 tools. If your client warns about too many, turn off the groups you don't need.
+- The server exposes 76 tools. If your client warns about too many, turn off the groups you don't need.
 - To browse the tools without hardware, add `"DWF_BACKEND": "fake"` to `env`. It is a test double, so its readings are not meaningful.
 
 Then ask your agent to open the device and measure something. The server's instructions point it at the cookbook.
@@ -93,15 +93,16 @@ Running in a VM? See [VM setup](https://github.com/best-effort-labs/dwf-mcp/blob
 | `DWF_BACKEND` | `pydwf` | Backend implementation. Set to `fake` for testing without hardware. |
 | `DWF_WORKSPACE` | (cwd) | Workspace directory. Capture artifacts (`.npz`, `.parquet`, `.vcd`) are written under `<workspace>/captures/`. If unset, falls back to the current working directory, or a temp directory if that is read-only — useful to pin to `/tmp/dwf` when launched from an MCP client that has an arbitrary cwd. |
 | `DWF_OUTPUT_TIMEOUT_S` | `600` | Seconds of inactivity before the MCP server switches outputs off. A running recording counts as activity; a finished one waiting to be collected does not. Each shutoff is logged to `dwf-safety.log`. Set to `0` to disable this background timer. |
+| `DWF_MAX_LEASE_S` | `14400` | Longest time, in seconds, that one `waveforms.keep_alive` call can hold outputs on. |
 | `DWF_ENABLE_VCD` | (autodetect) | Set to `1` to force VCD output writer on (requires `pip install dwf-mcp[vcd]`), `0` to disable. Default: enabled if `pyvcd` importable. |
 
-## Tool surface (75 tools)
+## Tool surface (76 tools)
 
 Names are grouped with a dot here and in the docs. Clients see an underscore: `scope.capture` is called as `scope_capture`.
 
 | Group | Tools |
 |---|---|
-| Meta | `waveforms.{open,close,status,list_pins}` |
+| Meta | `waveforms.{open,close,status,keep_alive,list_pins}` |
 | Power | `supply.{set,enable,disable,read}` (safety-gated) |
 | Analog in | `scope.{configure,capture,set_trigger,record_start,record_status,record_stop}` |
 | Analog out | `awg.{configure,upload_custom,start,stop}` |
@@ -319,7 +320,7 @@ The waveform loops indefinitely until `awg.stop` or `waveforms.close`. The playb
 
 ### 8. Idle timeout (auto-release hardware)
 
-After 10 minutes without a tool call or a running recording, a background timer switches off every output, including the supply, so a board powered from V+ loses power. Change or disable this with `DWF_OUTPUT_TIMEOUT_S`. The next instrument call then closes the device and returns `{"error": {"type": "DwfDeviceLost", ...}}`; re-`waveforms.open` to recover. The device stays open while a recording is waiting to be collected.
+After 10 minutes without a tool call or a running recording, a background timer switches off every output, including the supply, so a board powered from V+ loses power. For a longer session, call `waveforms.keep_alive` with the time you need (up to `DWF_MAX_LEASE_S`), or change or disable the timer with `DWF_OUTPUT_TIMEOUT_S`. The next instrument call then closes the device and returns `{"error": {"type": "DwfDeviceLost", ...}}`; re-`waveforms.open` to recover. The device stays open while a recording is waiting to be collected.
 
 ## Documentation
 

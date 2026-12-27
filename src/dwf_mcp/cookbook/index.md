@@ -39,7 +39,8 @@ One-liner per tool, sourced from `TOOL_DESCRIPTIONS` in `tool_descriptions.py`.
 |------|-------------|
 | `waveforms.open` | Open (connect to) a WaveForms device; must be called first — returns serial, model, firmware, and buffer/rate caps. |
 | `waveforms.close` | Close the currently-open device and release all hardware resources; call before swapping devices or at session end. |
-| `waveforms.status` | Return current device status (open/closed, serial, model, idle timeout) without affecting hardware state. |
+| `waveforms.status` | Return current device status (open/closed, serial, model, seconds until idle outputs switch off). |
+| `waveforms.keep_alive` | Keep outputs, including the supply, on for duration_s seconds even with no tool calls; use before a long pause, such as waiting for the user while a board is powered. |
 | `waveforms.list_pins` | List the open device's physical pins, current allocator claims, resource groups, and limits; use to discover valid pin identifiers and check for conflicts. |
 | `awg.configure` | Configure an AWG channel with a standard waveform (Sine, Square, Triangle, DC, Noise, etc.) — call before awg.start. |
 | `awg.upload_custom` | Upload a custom waveform from an NPY file of normalised [-1, 1] samples to an AWG channel — use for arbitrary signals. |
@@ -106,7 +107,7 @@ One-liner per tool, sourced from `TOOL_DESCRIPTIONS` in `tool_descriptions.py`.
 | `spi.transfer` | Perform a full-duplex SPI transfer: write data bytes on MOSI and capture the corresponding MISO bytes simultaneously. |
 | `spi.write` | Write bytes to the SPI bus (MOSI) without capturing MISO; CS is asserted/deasserted automatically. |
 | `supply.disable` | Disable (de-energise) a supply rail (vpos or vneg) to remove power from the DUT; leaves the voltage setpoint staged for re-enable. |
-| `supply.enable` | Enable (energise) a supply rail at its staged setpoint after passing the safety gate; use after supply.set to power the DUT. |
+| `supply.enable` | Enable (energise) a supply rail at its staged setpoint after passing the safety gate; use after supply.set to power the DUT. It switches off when idle; see waveforms.keep_alive. |
 | `supply.read` | Read back the live voltage and current drawn on a supply rail; use to verify the DUT draw after enabling. |
 | `supply.set` | Stage a voltage (and optional current limit) for a supply rail; call before supply.enable, or while energised to change the live setpoint. |
 | `uart.configure` | Configure the UART engine: baud rate, optional TX/RX pins, data bits, parity, and stop bits — call before uart.read or uart.write. |

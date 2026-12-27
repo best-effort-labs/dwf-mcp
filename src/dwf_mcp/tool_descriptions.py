@@ -13,8 +13,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "swapping devices or at session end."
     ),
     "waveforms.status": (
-        "Return current device status (open/closed, serial, model, idle timeout) without "
-        "affecting hardware state."
+        "Return current device status (open/closed, serial, model, seconds until idle outputs "
+        "switch off)."
+    ),
+    "waveforms.keep_alive": (
+        "Keep outputs, including the supply, on for duration_s seconds even with no tool calls; "
+        "use before a long pause, such as waiting for the user while a board is powered."
     ),
     "waveforms.list_pins": (
         "List the open device's physical pins, current allocator claims, resource groups, "
@@ -318,7 +322,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "supply.enable": (
         "Enable (energise) a supply rail at its staged setpoint after passing the "
-        "safety gate; use after supply.set to power the DUT."
+        "safety gate; use after supply.set to power the DUT. It switches off when idle; see "
+        "waveforms.keep_alive."
     ),
     "supply.read": (
         "Read back the live voltage and current drawn on a supply rail; use to "

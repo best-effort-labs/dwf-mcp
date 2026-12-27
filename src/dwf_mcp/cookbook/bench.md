@@ -4,7 +4,7 @@ Cross-cutting facts that every recipe depends on. Read this before writing your 
 
 ---
 id: bench:session-setup
-tools: [waveforms.open, waveforms.status, waveforms.list_pins]
+tools: [waveforms.open, waveforms.status, waveforms.keep_alive, waveforms.list_pins]
 ---
 
 ## Session Setup
@@ -19,7 +19,8 @@ tools: [waveforms.open, waveforms.status, waveforms.list_pins]
 
 1. `waveforms.open` — enumerate and open the device; optionally pass `device_serial` to pick a specific unit, and safety caps (`supply_max_voltage_pos`, `supply_max_voltage_neg`, `supply_max_current`, `awg_max_amplitude`) to bound what can be driven. Caps are fixed until `waveforms.close` and return to their defaults on the next open. Returns the effective policy, device serial, model, firmware version, and the hardware capability caps (buffer max, sample-rate max). Those caps feed `spectrum.configure` / `bode.configure` buffer sizing.
 2. `waveforms.list_pins` — list every physical pin (DIO0…DIO15, W1/W2 AWG outputs, CH1/CH2 scope inputs, VPos/VNeg supply rails), the current allocator owner for each, and the device-level resource groups. Use this to discover valid pin identifiers, check for conflicts before a multi-instrument setup, and understand what is already claimed.
-3. `waveforms.status` — query open/closed state and idle-timeout countdown without touching hardware. Useful to confirm the device is still open before a long tool sequence.
+3. `waveforms.status` — query open/closed state and idle-timeout countdown. `idle_remaining_s` is the time until outputs switch off. Useful to confirm the device is still open before a long tool sequence.
+4. `waveforms.keep_alive` — hold every output on for `duration_s`, e.g. `7200` before leaving a powered board while the user debugs it. Call it once, up front. Later tool calls never shorten it, a new call replaces it, `0` ends it, and `waveforms.close` clears it.
 
 **Formulae:** None.
 

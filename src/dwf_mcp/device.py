@@ -52,6 +52,7 @@ class DwfDevice:
         # session (e.g. to flush a stale post-open AnalogIn buffer exactly once).
         self.open_count: int = 0
         self._last_activity: float | None = None
+        self._lease_until = 0.0
         self._serial_request: str | None = None
         self._config_request: str | None = None
         self.profile: DeviceProfile | None = None
@@ -92,6 +93,7 @@ class DwfDevice:
             raise
         self._info = info
         self.open_count += 1
+        self._lease_until = 0.0
         self.current_dio_voltage = 3.3
         if self.profile is not None and self.profile.dio_voltage_range is not None:
             lo, hi = self.profile.dio_voltage_range
@@ -186,7 +188,22 @@ class DwfDevice:
     def idle_expired(self) -> bool:
         if self._info is None or self._last_activity is None:
             return False
-        return time.monotonic() - self._last_activity >= self.idle_timeout_s
+        return time.monotonic() >= max(
+            self._last_activity + self.idle_timeout_s, self._lease_until
+        )
+
+    @property
+    def idle_remaining_s(self) -> float | None:
+        """Seconds until outputs switch off. None if closed or the timer is disabled."""
+        if self._last_activity is None or self.idle_timeout_s <= 0:
+            return None
+        deadline = max(self._last_activity + self.idle_timeout_s, self._lease_until)
+        return max(0.0, deadline - time.monotonic())
+
+    def set_lease(self, duration_s: float) -> None:
+        """Hold outputs on for this long whatever the idle time. 0 ends the lease."""
+        self._lease_until = time.monotonic() + duration_s
+        self._append_safety_log("keep_alive", {"duration_s": duration_s}, False, None)
 
     def tick_idle(self) -> None:
         if self.idle_expired:
@@ -283,10 +300,6 @@ class DwfDevice:
             log.exception("failed to write safety log entry for kind=%r", kind)
 
     def status(self) -> dict[str, Any]:
-        idle_remaining: float | None = None
-        if self._last_activity is not None:
-            elapsed = time.monotonic() - self._last_activity
-            idle_remaining = max(0.0, self.idle_timeout_s - elapsed)
         info = None
         if self._info is not None:
             info = {
@@ -303,7 +316,7 @@ class DwfDevice:
             "workspace": str(self.workspace),
             "claimed_pins": self.allocator.claimed_pins(),
             "claimed_instruments": self.allocator.claimed_instruments(),
-            "idle_remaining_s": idle_remaining,
+            "idle_remaining_s": self.idle_remaining_s,
             "policy": {
                 "supply_max_voltage_pos": self.policy.supply_max_voltage_pos,
                 "supply_max_voltage_neg": self.policy.supply_max_voltage_neg,
