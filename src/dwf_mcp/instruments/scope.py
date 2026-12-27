@@ -23,6 +23,7 @@ from dwf_mcp.streaming import (
     process_chunk,
     record_loop,
 )
+from dwf_mcp.worker import wait_for_hardware
 
 log = logging.getLogger(__name__)
 
@@ -228,7 +229,7 @@ class Scope(Instrument):
         while time.monotonic() < deadline:
             if self.device.backend.scope_status() == "Done":
                 break
-            time.sleep(0.002)  # yield the core instead of busy-waiting
+            wait_for_hardware(0.002)  # yield the core instead of busy-waiting
         else:
             raise RuntimeError("scope capture did not complete before deadline")
 
@@ -338,6 +339,7 @@ class Scope(Instrument):
                     session,
                     self.device.backend.scope_record_status,
                     self.device.backend.scope_record_read,
+                    poll_lock=self.device.poll_lock,
                     poll_interval_s=poll_interval_s,
                 )
             )
@@ -465,12 +467,18 @@ class Scope(Instrument):
     def has_open_session(self) -> bool:
         return bool(self._sessions)
 
+    def is_recording(self) -> bool:
+        return any(not s.done for s in self._sessions.values())
+
     def release(self) -> None:
         for session in list(self._sessions.values()):
             if session.task is not None:
                 session.task.cancel()
             if session.notification_task is not None:
                 session.notification_task.cancel()
+        if self._sessions:
+            with suppress(Exception):
+                self.device.backend.scope_record_stop()
         self._sessions.clear()
         self.device.allocator.release("scope")
         self._config = None

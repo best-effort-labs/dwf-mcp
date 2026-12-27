@@ -6,7 +6,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # --- waveforms meta tools ---
     "waveforms.open": (
         "Open (connect to) a WaveForms device; must be called first — returns serial, model, "
-        "firmware, and buffer/rate caps."
+        "firmware, buffer/rate caps and the effective safety policy."
     ),
     "waveforms.close": (
         "Close the currently-open device and release all hardware resources; call before "
@@ -24,7 +24,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # --- AWG (analog waveform generator) ---
     "awg.configure": (
         "Configure an AWG channel with a standard waveform (Sine, Square, Triangle, DC, "
-        "Noise, etc.) — call before awg.start."
+        "Noise, etc.). Updating a running channel briefly stops and restarts it."
     ),
     "awg.upload_custom": (
         "Upload a custom waveform from an NPY file of normalised [-1, 1] samples to an AWG "
@@ -83,16 +83,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
 
     # --- DIO (digital I/O) ---
     "dio.read": (
-        "Read the current logic level of a single DIO or DIN pin; the pin direction must "
-        "be 'in' (or unset)."
+        "Read the current logic level of a DIO or DIN pin without changing its direction."
     ),
     "dio.set": (
         "Drive a DIO pin to a logic high or low; requires set_direction('out') to have "
         "been called first."
     ),
     "dio.set_direction": (
-        "Set a DIO pin's direction to 'in' (high-impedance input) or 'out' (driven "
-        "output); call before dio.set or dio.read."
+        "Select 'out' to prepare for dio.set or 'in' to disable the driver and release the pin."
     ),
     "dio.set_drive": (
         "Set the output drive strength (mA) and slew rate for a DIO bank — use on "

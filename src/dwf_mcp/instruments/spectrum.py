@@ -13,6 +13,7 @@ from dwf_mcp.artifacts import ArtifactWriter, CaptureSummary
 from dwf_mcp.device import DwfDevice
 from dwf_mcp.instrument import Instrument, InstrumentNotConfigured
 from dwf_mcp.spectrum_dsp import SpectrumResult, compute_spectrum, summarize_spectrum
+from dwf_mcp.worker import wait_for_hardware
 
 _WINDOWS = ["rectangular", "hann", "blackman", "flattop"]
 _AMPLITUDES = ["rms", "peak"]
@@ -172,7 +173,7 @@ class Spectrum(Instrument):
         while time.monotonic() < deadline:
             if self.device.backend.scope_status() == "Done":
                 return
-            time.sleep(0.002)
+            wait_for_hardware(0.002)
         raise RuntimeError("spectrum capture did not complete before deadline")
 
     def _write(self, result: SpectrumResult, cfg: dict[str, Any], sample_count: int,

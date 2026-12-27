@@ -23,9 +23,18 @@ class Instrument(ABC):
     @abstractmethod
     def release(self) -> None: ...
 
+    def disarm(self) -> None:
+        """Stop idle outputs. Override if hardware retains staged settings."""
+        self.release()
+
     def has_open_session(self) -> bool:
         """True while a background capture is running or its result is uncollected.
         The server will not idle-close the device then, since that would lose data."""
+        return False
+
+    def is_recording(self) -> bool:
+        """True only while a background capture is still acquiring. This counts as
+        activity, so the output watchdog does not cut its stimulus partway through."""
         return False
 
     def tick_idle(self) -> None:  # noqa: B027  (intentional optional no-op hook, not abstract)

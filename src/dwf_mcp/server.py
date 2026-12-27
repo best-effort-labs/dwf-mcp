@@ -4,10 +4,16 @@ import asyncio
 import dataclasses
 import importlib.metadata
 import logging
+import math
 import os
 import tempfile
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
+
+from anyio import CancelScope
 
 from dwf_mcp.allocator import PinAllocationError, PinAllocator
 from dwf_mcp.artifacts import ArtifactWriter
@@ -35,6 +41,7 @@ from dwf_mcp.instruments.supply import Supply
 from dwf_mcp.instruments.uart import UART
 from dwf_mcp.policy import SafetyPolicy, SafetyViolation
 from dwf_mcp.registry import InstrumentRegistry
+from dwf_mcp.worker import run_blocking
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +59,13 @@ _ERROR_TYPES: dict[type[Exception], str] = {
 # Tools that manage or report device lifecycle — they must run regardless of
 # whether a device is currently open, so they skip the pre-dispatch require_open.
 _LIFECYCLE_TOOLS = frozenset({"waveforms.open", "waveforms.close", "waveforms.status"})
+
+
+_BLOCKING_TOOLS = frozenset({
+    "bode.measure", "impedance.measure", "spectrum.measure", "scope.capture",
+    "logic.capture", "dmm.measure", "uart.read", "can.receive", "i2c.scan",
+})
+_OUTPUT_INSTRUMENTS = ("awg", "pattern", "dio", "supply", "spi", "i2c", "uart", "can")
 
 
 def _build_backend(name: str) -> DwfBackend:
@@ -86,7 +100,9 @@ class DwfMcpApp:
         self._tools: dict[str, Any] = {}
         self._tool_schemas: dict[str, dict[str, Any]] = {}
         self._base_policy = device.policy
-        self._calls_in_flight = 0
+        self._dispatch_lock = asyncio.Lock()
+        self._busy_status: dict[str, Any] | None = None
+        self._idle_policy: SafetyPolicy | None = None
         self._register_meta_tools()
         self.device.on_close = self._on_device_close
 
@@ -95,7 +111,7 @@ class DwfMcpApp:
 
     def _register_meta_tools(self) -> None:
         meta_schema = {"type": "object", "properties": {}}
-        defaults = SafetyPolicy()
+        defaults = self._base_policy
         open_schema: dict[str, Any] = {
             "type": "object",
             "properties": {
@@ -117,18 +133,22 @@ class DwfMcpApp:
                 "workspace_dir": {"type": "string"},
                 "supply_max_voltage_pos": {
                     "type": "number", "default": defaults.supply_max_voltage_pos,
+                    "minimum": 0,
                     "description": "Safety cap (V) for the positive supply and DIO levels.",
                 },
                 "supply_max_voltage_neg": {
                     "type": "number", "default": defaults.supply_max_voltage_neg,
+                    "maximum": 0,
                     "description": "Safety cap (V) for the negative supply, e.g. -5.",
                 },
                 "supply_max_current": {
                     "type": "number", "default": defaults.supply_max_current,
+                    "minimum": 0,
                     "description": "Safety cap (A) for supply current limits.",
                 },
                 "awg_max_amplitude": {
                     "type": "number", "default": defaults.awg_max_amplitude,
+                    "minimum": 0,
                     "description": "Safety cap (V) for AWG peak output: |offset| + amplitude.",
                 },
             },
@@ -169,6 +189,8 @@ class DwfMcpApp:
             method = getattr(instrument, method_name)
             if method_name == "record_start" and on_record_chunk is not None:
                 kwargs["on_chunk"] = on_record_chunk
+            if f"{instrument_name}.{method_name}" in _BLOCKING_TOOLS:
+                return await run_blocking(self.device.poll_lock, method, **kwargs)
             result = method(**kwargs)
             if asyncio.iscoroutine(result):
                 return await result
@@ -197,6 +219,16 @@ class DwfMcpApp:
         args: dict[str, Any],
         on_record_chunk: Any = None,
     ) -> dict[str, Any]:
+        # Status can report the pre-call snapshot without probing a busy SDK
+        # handle or iterating claims that a worker may be updating.
+        if name == "waveforms.status" and self._busy_status is not None:
+            return dict(self._busy_status)
+        async with self._dispatch_lock:
+            return await self._dispatch(name, args, on_record_chunk)
+
+    async def _dispatch(
+        self, name: str, args: dict[str, Any], on_record_chunk: Any
+    ) -> dict[str, Any]:
         try:
             handler = self._tools[name]
         except KeyError:
@@ -208,10 +240,22 @@ class DwfMcpApp:
         if (
             self.device.idle_timeout_s > 0
             and self.device.idle_expired
-            and self._calls_in_flight == 0
             and not any(i.has_open_session() for i in self.instruments.values())
         ):
+            previous = self.device.policy
             await self._tool_close()
+            # Preserve tighter limits across an implicit close, but never
+            # silently carry elevated permissions into a new hardware session.
+            base = self._base_policy
+            self._idle_policy = SafetyPolicy(
+                supply_max_voltage_pos=min(previous.supply_max_voltage_pos,
+                                           base.supply_max_voltage_pos),
+                supply_max_voltage_neg=max(previous.supply_max_voltage_neg,
+                                           base.supply_max_voltage_neg),
+                supply_max_current=min(previous.supply_max_current, base.supply_max_current),
+                awg_max_amplitude=min(previous.awg_max_amplitude, base.awg_max_amplitude),
+                require_explicit_enable=base.require_explicit_enable,
+            )
         # Detect a closed/unplugged/idle-expired device before dispatching an
         # instrument tool, so it returns a clean DwfDeviceLost instead of a raw
         # backend error. is_open probes the live link; on loss DwfDevice clears
@@ -227,7 +271,7 @@ class DwfMcpApp:
         # orphan sniff sessions) regardless of which tool was called.
         for instrument in list(self.instruments.values()):
             instrument.tick_idle()
-        self._calls_in_flight += 1
+        self._busy_status = {**self.device.status(), "busy": name}
         try:
             result = await handler(on_record_chunk=on_record_chunk, **args)
             return cast(dict[str, Any], result)
@@ -246,7 +290,7 @@ class DwfMcpApp:
                 )
             raise
         finally:
-            self._calls_in_flight -= 1
+            self._busy_status = None
             # A call that outlasts the timeout is activity, not idle time.
             if name not in _LIFECYCLE_TOOLS and self.device.is_open:
                 self.device.mark_activity()
@@ -282,7 +326,9 @@ class DwfMcpApp:
                 "awg_max_amplitude", "require_explicit_enable",
             ] if f in kwargs
         }
-        if self.device.is_open:
+        policy = dataclasses.replace(self._idle_policy or self._base_policy, **policy_fields)
+        already_open = self.device.is_open
+        if already_open:
             current_serial = self.device._info.serial if self.device._info else None
             if requested_serial not in (None, current_serial):
                 return self._error_payload(DwfDeviceLost(
@@ -302,9 +348,6 @@ class DwfMcpApp:
                 return self._error_payload(SafetyViolation(
                     "a device is already open; close it before changing safety limits"
                 ))
-        else:
-            # Always rebuild, so limits from an earlier session never carry over.
-            self.device.policy = dataclasses.replace(self._base_policy, **policy_fields)
         workspace_dir = kwargs.pop("workspace_dir", None)
         if workspace_dir:
             self.device.workspace = Path(workspace_dir)
@@ -312,7 +355,11 @@ class DwfMcpApp:
         serial = kwargs.pop("device_serial", None)
         device_config = kwargs.pop("device_config", None)
         info = self.device.open(serial=serial, device_config=device_config)
+        if not already_open:
+            self.device.policy = policy
+            self._idle_policy = None
         return {
+            "policy": dataclasses.asdict(self.device.policy),
             "device": {
                 "serial": info.serial,
                 "model": info.model,
@@ -326,11 +373,54 @@ class DwfMcpApp:
         }
 
     async def _tool_close(self) -> dict[str, Any]:
-        for instrument in list(self.instruments.values()):
-            instrument.release()
+        self._idle_policy = None
+        for name, instrument in list(self.instruments.items()):
+            try:
+                instrument.release()
+            except Exception:
+                log.exception("Failed to release %s during close", name)
         self.instruments.clear()
         self.device.close()
         return {"closed": True}
+
+    async def output_watchdog(self, timeout: float) -> None:
+        """Disarm idle outputs. A finished, uncollected capture does not hold them on."""
+        disarmed_at = None
+        while True:
+            await asyncio.sleep(min(timeout, 1.0))
+            async with self._dispatch_lock:
+                if any(i.is_recording() for i in self.instruments.values()):
+                    self.device.mark_activity()
+                    continue
+                last = self.device._last_activity
+                if last is None or last == disarmed_at or time.monotonic() - last < timeout:
+                    continue
+                disarmed_at = last
+                for name in _OUTPUT_INSTRUMENTS:
+                    if name in self.instruments:
+                        try:
+                            self.instruments[name].disarm()
+                            self.device.log_output_timeout(name, timeout)
+                        except Exception:
+                            # Retain ownership and retry on the next watchdog tick.
+                            disarmed_at = None
+                            log.exception("Watchdog failed to disarm %s", name)
+
+    @asynccontextmanager
+    async def lifespan(self, server: Any) -> AsyncIterator[dict[str, Any]]:
+        timeout = float(os.environ.get("DWF_OUTPUT_TIMEOUT_S", self.device.idle_timeout_s))
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("DWF_OUTPUT_TIMEOUT_S must be finite and non-negative")
+        watchdog = asyncio.create_task(self.output_watchdog(timeout)) if timeout else None
+        try:
+            yield {}
+        finally:
+            with CancelScope(shield=True):
+                if watchdog is not None:
+                    watchdog.cancel()
+                    await asyncio.gather(watchdog, return_exceptions=True)
+                async with self._dispatch_lock:
+                    await self._tool_close()
 
     async def _tool_status(self) -> dict[str, Any]:
         return self.device.status()
@@ -466,7 +556,9 @@ def build_server(app: DwfMcpApp) -> Any:
         version = importlib.metadata.version("dwf-mcp")
     except importlib.metadata.PackageNotFoundError:  # running from a source tree
         version = "unknown"
-    server: Server = Server("dwf-mcp", version=version, instructions=_SERVER_INSTRUCTIONS)
+    server: Server = Server(
+        "dwf-mcp", version=version, instructions=_SERVER_INSTRUCTIONS, lifespan=app.lifespan
+    )
 
     from dwf_mcp.tool_descriptions import TOOL_DESCRIPTIONS
 
@@ -506,7 +598,14 @@ def build_server(app: DwfMcpApp) -> Any:
                 }),
             )
 
-        return await app.call_tool(wire_names[name], arguments, on_record_chunk=on_chunk)
+        result = await app.call_tool(wire_names[name], arguments, on_record_chunk=on_chunk)
+        # Successful record_stop responses also have an "error" field.
+        if isinstance(result.get("error"), dict) and "type" in result["error"]:
+            return types.CallToolResult(
+                isError=True, structuredContent=result,
+                content=[types.TextContent(type="text", text=_json.dumps(result))],
+            )
+        return result
 
     _cb_list, _cb_read = cookbook_resource_handlers()
 

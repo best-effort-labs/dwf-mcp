@@ -173,6 +173,7 @@ def start_observe_session(
                 record_session,
                 device.backend.logic_record_status,
                 device.backend.logic_record_read,
+                poll_lock=device.poll_lock,
                 poll_interval_s=poll_interval_s,
             )
         )

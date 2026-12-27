@@ -19,7 +19,7 @@ Most MCP servers hand a model a pile of tool schemas and hope it figures out the
 - **Digital I/O** — logic analyzer (buffer + streaming record), pattern generator, and per-pin DIO with drive-strength, pull-mode, and I/O-voltage control on devices that support it.
 - **Protocol masters** — I2C, SPI, UART, and CAN engines that talk to real chips without bit-banging.
 - **Protocol sniffing** — passive I2C/SPI/UART/CAN observers that **coexist with active masters on the same wires** (DigitalIn-based observe mode), plus software decoders that run over any recorded logic capture after the fact.
-- **Safety by construction** — output-enabling calls (supply enable, AWG start, pattern start, DIO set/voltage) pass a `SafetyPolicy` gate (voltage/current/amplitude caps set at open time), and every decision is logged to `dwf-safety.log`.
+- **Safety by construction** — output-enabling calls (supply enable, AWG start, pattern start, DIO set/voltage, protocol outputs) pass a `SafetyPolicy` gate (voltage/current/amplitude caps set at open time), and every decision is logged to `dwf-safety.log`.
 
 ## Supported hardware
 
@@ -92,6 +92,7 @@ Running in a VM? See [VM setup](https://github.com/best-effort-labs/dwf-mcp/blob
 |-----|---------|--------|
 | `DWF_BACKEND` | `pydwf` | Backend implementation. Set to `fake` for testing without hardware. |
 | `DWF_WORKSPACE` | (cwd) | Workspace directory. Capture artifacts (`.npz`, `.parquet`, `.vcd`) are written under `<workspace>/captures/`. If unset, falls back to the current working directory, or a temp directory if that is read-only — useful to pin to `/tmp/dwf` when launched from an MCP client that has an arbitrary cwd. |
+| `DWF_OUTPUT_TIMEOUT_S` | `600` | Seconds of inactivity before the MCP server switches outputs off. A running recording counts as activity; a finished one waiting to be collected does not. Each shutoff is logged to `dwf-safety.log`. Set to `0` to disable this background timer. |
 | `DWF_ENABLE_VCD` | (autodetect) | Set to `1` to force VCD output writer on (requires `pip install dwf-mcp[vcd]`), `0` to disable. Default: enabled if `pyvcd` importable. |
 
 ## Tool surface (75 tools)
@@ -114,6 +115,10 @@ Names are grouped with a dot here and in the docs. Clients see an underscore: `s
 | Post-process decode | `decoder.{i2c,uart,can,spi}` |
 
 Every output-driving call (`supply.enable`, `awg.start`, `pattern.start`) routes through `device.gate_output`, which checks against the active `SafetyPolicy` and logs to `dwf-safety.log`.
+
+The open response includes the effective `policy`. The positive voltage cap also applies to digital output levels, including active protocol engines. A receive-only UART can still listen below the device rail. Changing a running AWG channel briefly interrupts its output.
+
+After an idle close, omitted limits use the stricter of the previous and default values. An explicit `waveforms.close` restores defaults for the next session. The output timer waits for foreground operations to finish. It cannot protect against a stalled SDK or a crashed process.
 
 ## Worked examples
 
@@ -314,7 +319,7 @@ The waveform loops indefinitely until `awg.stop` or `waveforms.close`. The playb
 
 ### 8. Idle timeout (auto-release hardware)
 
-If more than 10 minutes pass between tool calls, the next call switches off the supply, AWG and patterns, closes the device, and returns `{"error": {"type": "DwfDeviceLost", ...}}`. The LLM can re-`waveforms.open` to recover. The check runs only when a call arrives, so outputs stay on until then; it is not a watchdog. A recording that has not been collected yet is never closed.
+After 10 minutes without a tool call or a running recording, a background timer switches off every output, including the supply, so a board powered from V+ loses power. Change or disable this with `DWF_OUTPUT_TIMEOUT_S`. The next instrument call then closes the device and returns `{"error": {"type": "DwfDeviceLost", ...}}`; re-`waveforms.open` to recover. The device stays open while a recording is waiting to be collected.
 
 ## Documentation
 
@@ -343,7 +348,7 @@ Three layers:
 
 `PinAllocator` enforces mutual exclusion on physical DIO pins + virtual resources (`i2c_engine`, `uart_engine`, etc.), and supports a `claim_observe` mode that lets an observer (e.g. `sniff.spi_start`) coexist with an exclusive writer (e.g. `i2c.configure`) on the same wires.
 
-`SafetyPolicy` is set at `waveforms.open` time and bounds supply voltage / current, AWG amplitude, pattern voltage. Every output-enabling call (the `gate_output` invocations in instruments) records to `dwf-safety.log` whether accepted or rejected.
+`SafetyPolicy` is set at `waveforms.open` time and bounds supply voltage / current, AWG peak voltage and digital output levels. Every output-enabling call (the `gate_output` invocations in instruments) records to `dwf-safety.log` whether accepted or rejected.
 
 ## Testing
 

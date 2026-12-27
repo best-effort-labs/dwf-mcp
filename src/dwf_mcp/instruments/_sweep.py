@@ -30,6 +30,7 @@ import numpy as np
 
 from dwf_mcp.device import DwfDevice
 from dwf_mcp.sweep_dsp import assess_quality, frequency_grid, plan_acquisition
+from dwf_mcp.worker import wait_for_hardware
 
 
 @dataclass
@@ -67,7 +68,7 @@ def _warm_up(be: Any, ref: int, dut: int, n_ch: int) -> None:
     be.scope_arm()
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline and be.scope_status() != "Done":
-        time.sleep(0.002)
+        wait_for_hardware(0.002)
     be.scope_read(channel=ref, count=1024)
 
 
@@ -78,7 +79,7 @@ def _settle(freq_hz: float, cfg: dict[str, Any]) -> None:
         base = cfg["settle_cycles"] / freq_hz if freq_hz else 0.0
     delay = max(base, cfg["settle_min_s"])
     if delay > 0:
-        time.sleep(delay)
+        wait_for_hardware(delay)
 
 
 def _await_done(be: Any, plan: Any, instrument_name: str) -> None:
@@ -88,7 +89,7 @@ def _await_done(be: Any, plan: Any, instrument_name: str) -> None:
     while time.monotonic() < deadline:
         if be.scope_status() == "Done":
             return
-        time.sleep(0.002)
+        wait_for_hardware(0.002)
     raise RuntimeError(f"{instrument_name} capture did not complete before deadline")
 
 
@@ -209,6 +210,7 @@ def run_sweep(
                              condition="Either", position_s=0.0, timeout_s=0.0)
         _warm_up(be, ref, dut, n_ch)
         for f_req in freqs:
+            wait_for_hardware(0)
             point = _acquire_point(be, info, float(f_req), cfg, ref, dut, n_ch,
                                    instrument_name)
             record_point(point, cols)

@@ -201,3 +201,187 @@ async def test_awg_failed_reconfigure_is_gated_on_what_may_have_been_written(app
     with pytest.raises(RuntimeError):
         await app.call_tool("awg.configure", {**cfg, "offset_v": 5.0})
     assert error_type(await app.call_tool("awg.start", {"channel": 1})) == "SafetyViolation"
+
+
+async def test_partial_supply_write_cannot_energize_stale_voltage(app, monkeypatch):
+    await app.call_tool("waveforms.open", {})
+    await app.call_tool("supply.set", {"channel": "vpos", "voltage": 1.0})
+    backend = app.device.backend
+    write = backend.supply_node_set
+
+    def fail_after_current(channel, node, value):
+        write(channel, node, value)
+        if value == 0.8:
+            raise RuntimeError("lost acknowledgement")
+
+    monkeypatch.setattr(backend, "supply_node_set", fail_after_current)
+    with pytest.raises(RuntimeError):
+        await app.call_tool("supply.set", {
+            "channel": "vpos", "voltage": 5.0, "current_limit": 0.8,
+        })
+    enable = await app.call_tool("supply.enable", {"channel": "vpos"})
+    assert error_type(enable) == "InstrumentNotConfigured"
+    retry = await app.call_tool("supply.set", {"channel": "vpos", "voltage": 1.0})
+    assert error_type(retry) == "InstrumentNotConfigured"
+    assert not any(action == "master_enable" for action, _ in backend.supply_calls)
+    await app.call_tool("supply.set", {"channel": "vpos", "voltage": 1.0, "current_limit": 0.2})
+    assert (await app.call_tool("supply.enable", {"channel": "vpos"}))["enabled"]
+
+
+@pytest.mark.parametrize(("protocol", "config"), [
+    ("uart", {"tx_pin": "dio0", "baud_rate": 9600}),
+    ("can", {"tx_pin": "dio0", "rx_pin": "dio1", "bit_rate": 500_000}),
+    ("i2c", {"sda_pin": "dio0", "scl_pin": "dio1", "clock_hz": 100_000}),
+    ("spi", {"clk_pin": "dio0", "miso_pin": "dio1", "frequency_hz": 100_000, "mode": 0}),
+])
+async def test_digital_cap_blocks_protocol_before_hardware(app, protocol, config):
+    await app.call_tool("waveforms.open", {"supply_max_voltage_pos": 1.8})
+    result = await app.call_tool(f"{protocol}.configure", config)
+    assert error_type(result) == "SafetyViolation"
+    assert not getattr(app.device.backend, f"{protocol}_calls")
+    assert app.device.allocator.claimed_pins() == {}
+
+
+async def test_uart_receive_only_allowed_below_dio_rail(app):
+    await app.call_tool("waveforms.open", {"supply_max_voltage_pos": 1.8})
+    result = await app.call_tool("uart.configure", {"rx_pin": "dio0", "baud_rate": 9600})
+    assert result["configured"]
+    assert "data" in await app.call_tool("uart.read", {"length": 1})
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("supply_max_voltage_pos", -1), ("supply_max_voltage_neg", 1),
+    ("supply_max_current", -1), ("awg_max_amplitude", -1),
+    ("supply_max_current", float("inf")), ("awg_max_amplitude", float("nan")),
+    ("supply_max_voltage_pos", True),
+])
+async def test_invalid_policy_rejected_before_open(app, field, value):
+    result = await app.call_tool("waveforms.open", {field: value})
+    assert error_type(result) == "SafetyViolation"
+    assert not app.device.is_open
+    assert app.device.policy == SafetyPolicy()
+
+
+@pytest.mark.parametrize("check_status", [False, True])
+async def test_implicit_reopen_never_relaxes_restrictive_caps(app, check_status):
+    await app.call_tool("waveforms.open", {
+        "awg_max_amplitude": 1, "supply_max_voltage_neg": -1.5, "supply_max_voltage_pos": 5,
+    })
+    go_idle(app)
+    if check_status:
+        assert not (await app.call_tool("waveforms.status", {}))["open"]
+    result = await app.call_tool("waveforms.open", {})
+    assert result["policy"]["awg_max_amplitude"] == 1
+    assert result["policy"]["supply_max_voltage_neg"] == -1.5
+    assert result["policy"]["supply_max_voltage_pos"] == 3.3
+    await app.call_tool("waveforms.close", {})
+    result = await app.call_tool("waveforms.open", {})
+    assert result["policy"]["awg_max_amplitude"] == 3.3
+
+
+async def test_awg_live_updates_stop_before_writes_and_restart_only_on_success(app, monkeypatch):
+    await app.call_tool("waveforms.open", {})
+    cfg = {"channel": 1, "function": "Sine", "frequency_hz": 1000,
+           "amplitude_v": 0.3, "offset_v": 3.0}
+    await app.call_tool("awg.configure", cfg)
+    await app.call_tool("awg.start", {"channel": 1})
+    backend = app.device.backend
+    await app.call_tool("awg.configure", {**cfg, "amplitude_v": 3.0, "offset_v": 0.3})
+    assert [k for k, _ in backend.awg_calls[-3:]] == ["stop", "configure", "start"]
+    await app.call_tool("awg.upload_custom", {
+        "channel": 1, "samples_npy_path": None, "_samples": np.array([-1, 1]),
+    })
+    assert [k for k, _ in backend.awg_calls[-3:]] == ["stop", "upload_custom", "start"]
+
+    def fail(**kwargs):
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr(backend, "awg_configure", fail)
+    with pytest.raises(RuntimeError):
+        await app.call_tool("awg.configure", cfg)
+    assert backend.awg_calls[-1][0] == "stop"
+
+
+async def test_mcp_reports_structured_failure_and_disarms_on_disconnect(app):
+    async with create_connected_server_and_client_session(build_server(app)) as client:
+        await client.call_tool("waveforms_open", {})
+        await client.call_tool("supply_set", {"channel": "vpos", "voltage": 2})
+        await client.call_tool("supply_enable", {"channel": "vpos"})
+        result = await client.call_tool("supply_set", {"channel": "vpos", "voltage": 5})
+        assert result.isError
+        assert error_type(result.structuredContent) == "SafetyViolation"
+        assert json.loads(result.content[0].text) == result.structuredContent
+    assert not app.device.is_open
+    assert app.device.backend.supply_calls[-1] == ("master_enable", {"enabled": False})
+
+
+async def test_watchdog_disarms_while_record_remains_collectable(app, monkeypatch):
+    monkeypatch.setenv("DWF_OUTPUT_TIMEOUT_S", "0.05")
+    async with app.lifespan(None):
+        await app.call_tool("waveforms.open", {})
+        await app.call_tool("supply.set", {"channel": "vpos", "voltage": 2})
+        await app.call_tool("supply.enable", {"channel": "vpos"})
+        await app.call_tool("uart.configure", {"baud_rate": 9600, "tx_pin": "dio1"})
+        rec = await app.call_tool("logic.record_start", {
+            "pins": ["dio0"], "sample_rate_hz": 1e6, "duration_s": 1,
+        })
+        async with asyncio.timeout(2):
+            while app.device.backend.supply_calls[-1] != ("master_enable", {"enabled": False}):
+                await asyncio.sleep(0.01)
+        assert app.device.backend.uart_calls[-1][0] == "reset"
+        result = await app.call_tool("logic.record_stop", {"record_id": rec["record_id"]})
+        assert result["error"] is None
+
+
+@pytest.mark.parametrize(("tool", "kwargs", "sequence"), [
+    ("logic.record", {"pins": ["dio0"], "sample_rate_hz": 1e6, "duration_s": 60}, "logic"),
+    ("scope.record", {"channels": [1], "range_v": 5.0, "sample_rate_hz": 1e5,
+                      "duration_s": 60}, "scope"),
+    ("sniff.uart", {"rx_pin": "dio0", "baud": 9600, "max_duration_s": 1}, "logic"),
+])
+async def test_watchdog_waits_for_running_recording_then_logs(
+    app, monkeypatch, tool, kwargs, sequence
+):
+    monkeypatch.setenv("DWF_OUTPUT_TIMEOUT_S", "0.05")
+    backend = app.device.backend
+    off = ("master_enable", {"enabled": False})
+    # A third value of 1 means samples remain, so the recording keeps running.
+    getattr(backend, f"set_{sequence}_record_status_sequence")([(0, 0, 1)])
+    async with app.lifespan(None):
+        await app.call_tool("waveforms.open", {})
+        await app.call_tool("supply.set", {"channel": "vpos", "voltage": 2})
+        await app.call_tool("supply.enable", {"channel": "vpos"})
+        started = await app.call_tool(f"{tool}_start", kwargs)
+        assert "error" not in started
+        await asyncio.sleep(0.4)
+        assert off not in backend.supply_calls
+        getattr(backend, f"set_{sequence}_record_status_sequence")([(0, 0, 0)])
+        async with asyncio.timeout(2):
+            while off not in backend.supply_calls:
+                await asyncio.sleep(0.01)
+        entries = [json.loads(line) for line in
+                   (app.device.workspace / "dwf-safety.log").read_text().splitlines()]
+        shutoffs = [e for e in entries if e["kind"] == "output_timeout"]
+        assert [e["params"]["instrument"] for e in shutoffs] == ["supply"]
+
+
+async def test_cancel_sweep_keeps_status_responsive_and_stops_before_close(app):
+    await app.call_tool("waveforms.open", {})
+    await app.call_tool("bode.configure", {
+        "start_hz": 1000, "stop_hz": 2000, "points": 2, "settle_s": 2,
+    })
+    backend = app.device.backend
+    sweep = asyncio.create_task(app.call_tool("bode.measure", {}))
+    async with asyncio.timeout(1):
+        while not any(action == "start" for action, _ in backend.awg_calls):
+            await asyncio.sleep(0.005)
+        assert (await app.call_tool("waveforms.status", {}))["busy"] == "bode.measure"
+        close = asyncio.create_task(app.call_tool("waveforms.close", {}))
+        await asyncio.sleep(0)
+        assert not close.done()
+        sweep.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sweep
+        assert (await close)["closed"]
+    assert backend.awg_calls[-1][0] == "stop"
+    assert not app.device.allocator.claimed_pins()

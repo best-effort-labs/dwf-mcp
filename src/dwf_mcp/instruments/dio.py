@@ -1,6 +1,7 @@
-"""DIO (DigitalIO) instrument. Transient per-call pin claim model."""
+"""DIO (DigitalIO) instrument. Hold claims while output drivers are enabled."""
 from __future__ import annotations
 
+import contextlib
 from typing import Any, ClassVar
 
 from dwf_mcp.artifacts import ArtifactWriter
@@ -74,6 +75,13 @@ class DIO(Instrument):
         self.device = device
         self.artifacts = artifacts
         self._directions: dict[str, str] = {}  # default "in" if not set
+        self._drivers: dict[str, int] = {}
+
+    def _restore_claims(self) -> None:
+        if self._drivers:
+            self.device.allocator.claim("dio", sorted(self._drivers))
+        else:
+            self.device.allocator.release("dio")
 
     def set_direction(self, pin: str, direction: str) -> dict[str, Any]:
         if direction not in _VALID_DIRECTIONS:
@@ -85,11 +93,12 @@ class DIO(Instrument):
             # Release the driver now; "out" is staged until set() supplies a level.
             assert self.device.inventory is not None  # guaranteed by validate_pin
             bit = self.device.inventory.subsystem_bit(pin, "digitalio")
-            self.device.allocator.claim("dio", [pin])
+            self.device.allocator.claim("dio", sorted(self._drivers.keys() | {pin}))
             try:
                 self.device.backend.dio_set_direction(bit_idx=bit, output=False)
+                self._drivers.pop(pin, None)
             finally:
-                self.device.allocator.release("dio")
+                self._restore_claims()
         self._directions[pin] = direction
         return {"pin": pin, "direction": direction}
 
@@ -102,31 +111,29 @@ class DIO(Instrument):
             )
         assert self.device.inventory is not None  # guaranteed by validate_output_pin
         bit = self.device.inventory.subsystem_bit(pin, "digitalio")
-        self.device.allocator.claim("dio", [pin])
+        self.device.allocator.claim("dio", sorted(self._drivers.keys() | {pin}))
         try:
-            # Driving a pin high enables a hardware output — route through the
-            # safety gate (logs to dwf-safety.log; enforces the fixed-3.3 V policy)
-            # before touching hardware. The finally below releases the claim if the
-            # gate rejects.
             self.device.gate_output("dio_set", pin=pin, state=int(state))
             # Level first: enabling first would briefly drive the stale output level.
             self.device.backend.dio_set(bit_idx=bit, state=bool(state))
+            # An enable failure may still leave the pin driven. Keep its claim
+            # until an explicit input transition succeeds.
+            self._drivers[pin] = bit
             self.device.backend.dio_set_direction(bit_idx=bit, output=True)
         finally:
-            self.device.allocator.release("dio")
+            self._restore_claims()
         return {"pin": pin, "state": state}
 
     def read(self, pin: str) -> dict[str, Any]:
         self.device.validate_pin(pin)
         assert self.device.inventory is not None  # guaranteed by validate_pin
         bit = self.device.inventory.subsystem_bit(pin, "digitalio")
-        self.device.allocator.claim("dio", [pin])
+        self.device.allocator.claim("dio", sorted(self._drivers.keys() | {pin}))
         try:
-            direction = self._directions.get(pin, "in")
-            self.device.backend.dio_set_direction(bit_idx=bit, output=False)
+            direction = "out" if pin in self._drivers else "in"
             value = self.device.backend.dio_read(bit_idx=bit)
         finally:
-            self.device.allocator.release("dio")
+            self._restore_claims()
         return {"pin": pin, "state": int(value), "direction": direction}
 
     def set_voltage(self, voltage: float) -> dict[str, Any]:
@@ -179,5 +186,9 @@ class DIO(Instrument):
         return {"bank": bank, "milliamps": milliamps, "slew": slew}
 
     def release(self) -> None:
+        with contextlib.ExitStack() as stops:
+            for bit in self._drivers.values():
+                stops.callback(self.device.backend.dio_set_direction, bit_idx=bit, output=False)
+        self._drivers.clear()
         self.device.allocator.release("dio")
         self._directions.clear()

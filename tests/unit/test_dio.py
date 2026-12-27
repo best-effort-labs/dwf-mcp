@@ -47,11 +47,10 @@ def test_set_on_in_pin_raises_before_claim(dio: DIO) -> None:
     assert dio.device.allocator.claimed_pins() == {}
 
 
-def test_set_writes_hardware_and_releases_claim(dio: DIO) -> None:
+def test_set_writes_hardware_and_holds_claim(dio: DIO) -> None:
     dio.set_direction(pin="dio0", direction="out")
     dio.set(pin="dio0", state=1)
-    # Claim must be released after the call.
-    assert dio.device.allocator.claimed_pins() == {}
+    assert dio.device.allocator.claimed_pins() == {"dio0": "dio"}
     # Hardware was called.
     fake: FakeBackend = dio.device.backend  # type: ignore[assignment]
     direction_calls = [c for c in fake.dio_calls if c[0] == "set_direction"]
@@ -159,3 +158,21 @@ def test_set_direction_in_releases_the_pin(dio: DIO) -> None:
         "set_direction", {"bit_idx": 3, "output": False}
     )
     assert dio.device.allocator.claimed_pins() == {}
+
+
+def test_output_reads_and_other_pins_preserve_active_drivers(dio: DIO) -> None:
+    for pin in ("dio0", "dio1"):
+        dio.set_direction(pin, "out")
+        dio.set(pin, 1)
+    backend = dio.device.backend
+    backend.dio_calls.clear()
+    assert dio.read("dio0")["direction"] == "out"
+    assert dio.read("dio2")["direction"] == "in"
+    assert all(kind != "set_direction" for kind, _ in backend.dio_calls)
+    with pytest.raises(PinAllocationError):
+        dio.device.allocator.claim("uart", ["dio0"])
+    dio.set_direction("dio0", "in")
+    assert dio.device.allocator.claimed_pins() == {"dio1": "dio"}
+    dio.release()
+    assert backend.dio_calls[-1] == ("set_direction", {"bit_idx": 1, "output": False})
+    assert not dio.device.allocator.claimed_pins()

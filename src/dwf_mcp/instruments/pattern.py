@@ -104,10 +104,8 @@ class Pattern(Instrument):
         return {"stopped": True, "pin": pin}
 
     def release(self) -> None:
-        for pin in list(self._configured_pins):
-            with contextlib.suppress(Exception):
-                assert self.device.inventory is not None
-                bit_idx = self.device.inventory.subsystem_bit(pin, "digitalout")
-                self.device.backend.pattern_stop(bit_idx=bit_idx)
+        with contextlib.ExitStack() as stops:
+            for pin in self._configured_pins:
+                stops.callback(self.stop, pin)
         self.device.allocator.release("pattern")
         self._configured_pins.clear()

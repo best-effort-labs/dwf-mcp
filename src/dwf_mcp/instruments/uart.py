@@ -75,6 +75,8 @@ class UART(Instrument):
         tx_idx = _dio_index(tx_pin) if tx_pin else None
         rx_idx = _dio_index(rx_pin) if rx_pin else None
 
+        if tx_pin is not None:
+            self.device.gate_protocol("uart.configure", tx_pin)
         self.device.allocator.claim("uart", ["uart_engine"] + pins)
         self._configured = False
         self._tx_pin = None
@@ -104,6 +106,7 @@ class UART(Instrument):
         self._require_configured()
         if self._tx_pin is None:
             raise InstrumentNotConfigured("uart.write requires tx_pin to be configured")
+        self.device.gate_protocol("uart.write")
         self.device.backend.uart_write(bytes(data))
         return {"bytes_written": len(data)}
 
@@ -115,6 +118,8 @@ class UART(Instrument):
         return {"data": list(data), "data_hex": data.hex(), "parity_error": parity_error}
 
     def release(self) -> None:
+        if self._configured:
+            self.device.backend.uart_reset()
         self.device.allocator.release("uart")
         self._configured = False
         self._tx_pin = None

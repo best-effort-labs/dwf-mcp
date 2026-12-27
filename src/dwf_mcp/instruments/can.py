@@ -62,6 +62,7 @@ class CAN(Instrument):
         self.device.validate_pin(rx_pin)
         tx_idx = _dio_index(tx_pin)
         rx_idx = _dio_index(rx_pin)
+        self.device.gate_protocol("can.configure", tx_pin)
         self.device.allocator.claim("can", ["can_engine", tx_pin, rx_pin])
         self._configured = False
         try:
@@ -81,6 +82,7 @@ class CAN(Instrument):
 
     def send(self, id: int, data: list[int], extended: bool = False) -> dict[str, Any]:
         self._require_configured()
+        self.device.gate_protocol("can.send")
         if not extended and id > 0x7FF:
             raise ValueError(
                 f"standard CAN ID must be ≤ 0x7FF, got {id:#x}; use extended=True for 29-bit IDs"
@@ -90,6 +92,7 @@ class CAN(Instrument):
 
     def receive(self, timeout_s: float = 1.0) -> dict[str, Any]:
         self._require_configured()
+        self.device.gate_protocol("can.receive")
         frame_id, data, extended, error_count = self.device.backend.can_receive(timeout_s)
         if frame_id is None:
             return {"id": None, "data": [], "data_hex": "", "extended": False,
@@ -103,6 +106,8 @@ class CAN(Instrument):
         }
 
     def release(self) -> None:
+        if self._configured:
+            self.device.backend.can_reset()
         self.device.allocator.release("can")
         self._configured = False
 

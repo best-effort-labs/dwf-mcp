@@ -254,6 +254,9 @@ class DwfBackend(ABC):
         raise NotImplementedError
 
     # SPI (ProtocolSPI) — added in stage 3b.
+    def spi_reset(self) -> None:
+        raise NotImplementedError
+
     def spi_configure(
         self, clk_idx: int, freq_hz: float, mode: int,
         mosi_idx: int | None, miso_idx: int | None, cs_idx: int | None,
@@ -271,6 +274,9 @@ class DwfBackend(ABC):
         raise NotImplementedError
 
     # UART (ProtocolUART) — added in stage 3b.
+    def uart_reset(self) -> None:
+        raise NotImplementedError
+
     def uart_configure(
         self, baud_rate: int, tx_idx: int | None, rx_idx: int | None,
         data_bits: int, parity: str, stop_bits: int,
@@ -284,6 +290,9 @@ class DwfBackend(ABC):
         raise NotImplementedError
 
     # CAN (ProtocolCAN) — added in stage 3b.
+    def can_reset(self) -> None:
+        raise NotImplementedError
+
     def can_configure(self, tx_idx: int, rx_idx: int, bit_rate: int) -> None:
         raise NotImplementedError
 
