@@ -154,7 +154,7 @@ def test_set_direction_in_releases_the_pin(dio: DIO) -> None:
     dio.set_direction(pin="dio3", direction="out")
     dio.set(pin="dio3", state=1)
     dio.set_direction(pin="dio3", direction="in")
-    assert dio.device.backend.dio_calls[-1] == (  # type: ignore[attr-defined]
+    assert dio.device.backend.dio_calls[-2] == (  # type: ignore[attr-defined]
         "set_direction", {"bit_idx": 3, "output": False}
     )
     assert dio.device.allocator.claimed_pins() == {}
@@ -174,5 +174,22 @@ def test_output_reads_and_other_pins_preserve_active_drivers(dio: DIO) -> None:
     dio.set_direction("dio0", "in")
     assert dio.device.allocator.claimed_pins() == {"dio1": "dio"}
     dio.release()
-    assert backend.dio_calls[-1] == ("set_direction", {"bit_idx": 1, "output": False})
+    assert backend.dio_calls[-2] == ("set_direction", {"bit_idx": 1, "output": False})
     assert not dio.device.allocator.claimed_pins()
+
+
+@pytest.mark.parametrize("how", ["direction", "release"])
+def test_releasing_a_high_pin_clears_its_level_after_the_driver_is_off(dio: DIO, how: str) -> None:
+    """A level left high stops the I2C engine from pulling the pin low (seen on an AD3)."""
+    dio.set_direction("dio3", "out")
+    dio.set("dio3", 1)
+    backend = dio.device.backend
+    backend.dio_calls.clear()  # type: ignore[attr-defined]
+    if how == "direction":
+        dio.set_direction("dio3", "in")
+    else:
+        dio.release()
+    assert backend.dio_calls == [  # type: ignore[attr-defined]
+        ("set_direction", {"bit_idx": 3, "output": False}),
+        ("set", {"bit_idx": 3, "state": False}),
+    ]

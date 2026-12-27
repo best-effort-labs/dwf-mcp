@@ -83,6 +83,12 @@ class DIO(Instrument):
         else:
             self.device.allocator.release("dio")
 
+    def _release_driver(self, bit: int) -> None:
+        backend = self.device.backend
+        backend.dio_set_direction(bit_idx=bit, output=False)
+        # A stored high level also stops the I2C engine from pulling this pin low.
+        backend.dio_set(bit_idx=bit, state=False)
+
     def set_direction(self, pin: str, direction: str) -> dict[str, Any]:
         if direction not in _VALID_DIRECTIONS:
             raise ValueError(f"direction must be 'in' or 'out', got {direction!r}")
@@ -95,7 +101,7 @@ class DIO(Instrument):
             bit = self.device.inventory.subsystem_bit(pin, "digitalio")
             self.device.allocator.claim("dio", sorted(self._drivers.keys() | {pin}))
             try:
-                self.device.backend.dio_set_direction(bit_idx=bit, output=False)
+                self._release_driver(bit)
                 self._drivers.pop(pin, None)
             finally:
                 self._restore_claims()
@@ -188,7 +194,7 @@ class DIO(Instrument):
     def release(self) -> None:
         with contextlib.ExitStack() as stops:
             for bit in self._drivers.values():
-                stops.callback(self.device.backend.dio_set_direction, bit_idx=bit, output=False)
+                stops.callback(self._release_driver, bit)
         self._drivers.clear()
         self.device.allocator.release("dio")
         self._directions.clear()
