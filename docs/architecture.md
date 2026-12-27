@@ -214,8 +214,20 @@ too, it keeps the pins claimed, reports `is_driving()`, and retries on timeout, 
 close, and before it next needs the hardware (protocol configure, `pattern.start`, a
 new sweep). A pin that is still being driven must never look free.
 If an output cannot be switched off on timeout or close, the others are still tried,
-supply last, and the instrument is listed in `failed_to_switch_off` by `waveforms.status` and `waveforms.close` and
-logged once as `switch_off_failed`.
+supply last, and the instrument is listed in `failed_to_switch_off` by
+`waveforms.status` and `waveforms.close` and logged once as `switch_off_failed`.
+
+Patterns, UART TX, SPI, I2C and CAN share one DigitalOut engine. Measured on an AD3:
+
+- Any DigitalOut Set call stops the whole engine until `configure(True)`. So
+  `pattern_configure` only stores settings, and `pattern_start`/`pattern_stop` resume
+  the other running patterns.
+- Protocols leave settings behind: after a CAN send, a pattern ends within a
+  millisecond. So the first pattern to start resets the engine.
+- Resetting a protocol leaves its pins driven. The backend records the pins each
+  protocol may drive and disables them after the reset.
+- A transmitting protocol stops running patterns, and a pattern start stops the
+  protocol, so the server refuses whichever comes second. Protocols can run together.
 
 `claim_observe(...)` is the key to concurrent master + sniff: a passive observer
 (e.g. `sniff.spi_start`) can share the same wires as an exclusive writer (e.g.

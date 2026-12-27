@@ -113,95 +113,55 @@ async def test_watchdog_retries_a_protocol_that_cannot_be_reset(app, monkeypatch
 # --- pattern ---
 
 
-async def test_failed_pattern_setup_disables_only_that_pin(app, monkeypatch):
-    await app.call_tool("pattern.configure", {"pin": "dio0", **PATTERN})
-    await app.call_tool("pattern.start", {"pin": "dio0"})
-    broken = Broken(app, monkeypatch, "pattern_configure")
-    with pytest.raises(RuntimeError):
-        await app.call_tool("pattern.configure", {"pin": "dio1", **PATTERN})
-    assert app.device.backend.pattern_calls[-1] == ("disable", {"bit_idx": 1})
-    assert claims(app, "pattern") == {"dio0"}
-    # A half-changed pin is no longer configured, so it cannot be started as it is.
-    with pytest.raises(RuntimeError):
-        await app.call_tool("pattern.configure", {"pin": "dio0", **PATTERN})
-    assert error_type(await app.call_tool("pattern.start", {"pin": "dio0"})) \
-        == "InstrumentNotConfigured"
-    assert not claims(app, "pattern") and not app.instruments["pattern"].is_driving()
-    broken.on = False
-    assert (await app.call_tool("pattern.configure", {"pin": "dio0", **PATTERN}))["configured"]
+async def run_pattern(app: DwfMcpApp, *pins: str) -> None:
+    for pin in pins:
+        await app.call_tool("pattern.configure", {"pin": pin, **PATTERN})
+        assert (await app.call_tool("pattern.start", {"pin": pin}))["started"]
 
 
-async def test_stuck_pattern_pin_blocks_start_until_it_is_disabled(app, monkeypatch):
-    """The start is global, so it would also drive the pin whose setup failed."""
-    configure = Broken(app, monkeypatch, "pattern_configure")
-    disable = Broken(app, monkeypatch, "pattern_disable")
+async def test_failed_pattern_start_switches_off_only_that_pin(app, monkeypatch):
+    await run_pattern(app, "dio0")
+    await app.call_tool("pattern.configure", {"pin": "dio1", **PATTERN})
+    start = Broken(app, monkeypatch, "pattern_start")
     with pytest.raises(RuntimeError):
-        await app.call_tool("pattern.configure", {"pin": "dio1", **PATTERN})
-    assert claims(app, "pattern") == {"dio1"} and app.instruments["pattern"].is_driving()
-    configure.on = False
-    await app.call_tool("pattern.configure", {"pin": "dio0", **PATTERN})
-    with pytest.raises(RuntimeError):
-        await app.call_tool("pattern.start", {"pin": "dio0"})
-    assert not any(call == "start" for call, _ in app.device.backend.pattern_calls)
-    disable.on = False
-    assert (await app.call_tool("pattern.start", {"pin": "dio0"}))["started"]
-    assert claims(app, "pattern") == {"dio0"}
+        await app.call_tool("pattern.start", {"pin": "dio1"})
+    assert app.device.backend.pattern_calls[-1] == ("stop", {"bit_idx": 1})
+    assert app.instruments["pattern"].is_driving()  # dio0
+    await app.call_tool("pattern.stop", {"pin": "dio0"})
+    assert not app.instruments["pattern"].is_driving()
+    start.on = False
+    assert (await app.call_tool("pattern.start", {"pin": "dio1"}))["started"]
 
 
-async def test_every_enabled_pattern_pin_counts_as_driving(app, monkeypatch):
-    """The engine start and stop are global, whichever pin is named."""
-    pattern = lambda: app.instruments["pattern"]  # noqa: E731
+async def test_stuck_pattern_pin_blocks_start_until_it_is_off(app, monkeypatch):
+    """Starting any pin restarts the shared engine, so it would drive the stuck one too."""
     for pin in ("dio0", "dio1"):
         await app.call_tool("pattern.configure", {"pin": pin, **PATTERN})
-    await app.call_tool("pattern.start", {"pin": "dio0"})
-    broken = Broken(app, monkeypatch, "pattern_configure")
-    with pytest.raises(RuntimeError):
-        await app.call_tool("pattern.configure", {"pin": "dio0", **PATTERN})
-    assert claims(app, "pattern") == {"dio1"} and pattern().is_driving()
-    broken.on = False
-    await app.call_tool("pattern.configure", {"pin": "dio2", **PATTERN})
-    await app.call_tool("pattern.stop", {"pin": "dio1"})
-    assert not pattern().is_driving()
-
-
-@pytest.mark.parametrize("stop_works", [True, False])
-async def test_engine_does_not_outlive_its_last_pin_unnoticed(app, monkeypatch, stop_works):
-    """A pattern configured while the engine runs drives at once, without a start."""
-    await app.call_tool("pattern.configure", {"pin": "dio0", **PATTERN})
-    await app.call_tool("pattern.start", {"pin": "dio0"})
-    configure = Broken(app, monkeypatch, "pattern_configure")
+    start = Broken(app, monkeypatch, "pattern_start")
     stop = Broken(app, monkeypatch, "pattern_stop")
-    stop.on = not stop_works
     with pytest.raises(RuntimeError):
-        await app.call_tool("pattern.configure", {"pin": "dio0", **PATTERN})
-    assert stop.calls == 1
-    configure.on = False
-    await app.call_tool("pattern.configure", {"pin": "dio1", **PATTERN})
-    assert app.instruments["pattern"].is_driving() is not stop_works
+        await app.call_tool("pattern.start", {"pin": "dio1"})
+    assert app.instruments["pattern"].is_driving()
+    start.on = False
+    with pytest.raises(RuntimeError, match="pattern_stop"):
+        await app.call_tool("pattern.start", {"pin": "dio0"})
+    assert start.calls == 1 and claims(app, "pattern") == {"dio0", "dio1"}
+    stop.on = False
+    assert (await app.call_tool("pattern.start", {"pin": "dio0"}))["started"]
+    await app.call_tool("pattern.stop", {"pin": "dio0"})
+    assert not app.instruments["pattern"].is_driving()
 
 
-async def test_partly_disabled_stuck_pins_free_the_ones_that_worked(app, monkeypatch):
-    configure = Broken(app, monkeypatch, "pattern_configure")
-    disable = Broken(app, monkeypatch, "pattern_disable")
-    for pin in ("dio0", "dio1"):
-        with pytest.raises(RuntimeError):
-            await app.call_tool("pattern.configure", {"pin": pin, **PATTERN})
-    configure.on = disable.on = False
-    await app.call_tool("pattern.configure", {"pin": "dio2", **PATTERN})
-
-    def only_dio0(bit_idx: int) -> None:
-        if bit_idx != 0:
-            raise RuntimeError("still stuck")
-
-    monkeypatch.setattr(app.device.backend, "pattern_disable", only_dio0)
-    with pytest.raises(RuntimeError):
-        await app.call_tool("pattern.start", {"pin": "dio2"})
-    assert claims(app, "pattern") == {"dio1", "dio2"}
+async def test_configuring_a_running_pin_switches_it_off_until_the_next_start(app):
+    await run_pattern(app, "dio0", "dio1")
+    await app.call_tool("pattern.configure", {"pin": "dio0", **PATTERN})
+    assert app.device.backend.pattern_calls[-1] == ("stop", {"bit_idx": 0})
+    await app.call_tool("pattern.stop", {"pin": "dio1"})
+    assert not app.instruments["pattern"].is_driving()
 
 
 async def test_rejected_pattern_settings_leave_a_running_pin_alone(app, monkeypatch):
-    await app.call_tool("pattern.configure", {"pin": "dio0", **PATTERN})
-    await app.call_tool("pattern.start", {"pin": "dio0"})
+    await run_pattern(app, "dio0")
 
     def reject(**kwargs: Any) -> None:
         raise ValueError("frequency out of range")
@@ -212,6 +172,27 @@ async def test_rejected_pattern_settings_leave_a_running_pin_alone(app, monkeypa
             await app.call_tool("pattern.configure", {"pin": pin, **PATTERN})
     assert app.device.backend.pattern_calls[-1][0] == "start"
     assert claims(app, "pattern") == {"dio0"} and app.instruments["pattern"].is_driving()
+
+
+@pytest.mark.parametrize(("name", "first", "second"), PROTOCOLS)
+async def test_patterns_and_transmitting_protocols_refuse_each_other(app, name, first, second):
+    """They share one engine: whichever came second would silently stop the first."""
+    pin = {"pin": "dio7"}
+    await run_pattern(app, "dio7")
+    refused = await app.call_tool(f"{name}.configure", first)
+    assert error_type(refused) == "PinAllocationError" and not claims(app, name)
+    await app.call_tool("pattern.stop", pin)
+    assert (await app.call_tool(f"{name}.configure", first))["configured"]
+    await app.call_tool("pattern.configure", {**pin, **PATTERN})
+    assert error_type(await app.call_tool("pattern.start", pin)) == "PinAllocationError"
+    assert not app.instruments["pattern"].is_driving()
+
+
+async def test_receive_only_uart_works_beside_a_running_pattern(app):
+    await run_pattern(app, "dio7")
+    config = {"baud_rate": 9600, "rx_pin": "dio0"}
+    assert (await app.call_tool("uart.configure", config))["configured"]
+    assert (await app.call_tool("pattern.start", {"pin": "dio7"}))["started"]
 
 
 # --- sweeps ---

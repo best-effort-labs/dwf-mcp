@@ -47,34 +47,19 @@ class Pattern(Instrument):
         self.device = device
         self.artifacts = artifacts
         self._configured_pins: _Set[str] = set()
-        # One engine drives every enabled pin, including any configured after the start.
-        self._engine_on = False
-        # Pins left enabled by a failed setup. The engine start would drive them too.
+        self._running_pins: _Set[str] = set()
+        # Running pins whose start and switch-off both failed. Starting any pin restarts
+        # the shared engine, so these must be off first.
         self._stuck_pins: _Set[str] = set()
 
     def _bit(self, pin: str) -> int:
         assert self.device.inventory is not None  # guaranteed by validate_pin
         return self.device.inventory.subsystem_bit(pin, "digitalout")
 
-    def _sync_claims(self) -> None:
-        pins = self._configured_pins | self._stuck_pins
-        if pins:
-            self.device.allocator.claim("pattern", sorted(pins))
-        else:
-            self.device.allocator.release("pattern")
-
-    def _disable_stuck_pins(self) -> None:
-        try:
-            for pin in sorted(self._stuck_pins):
-                if self._engine_on and not self._configured_pins:
-                    # Nothing left to run, and a later configure would drive at once.
-                    self.device.backend.pattern_stop(bit_idx=self._bit(pin))
-                    self._engine_on = False
-                else:
-                    self.device.backend.pattern_disable(bit_idx=self._bit(pin))
-                self._stuck_pins.discard(pin)
-        finally:
-            self._sync_claims()
+    def _switch_off(self, pin: str) -> None:
+        self.device.backend.pattern_stop(bit_idx=self._bit(pin))
+        self._running_pins.discard(pin)
+        self._stuck_pins.discard(pin)
 
     def configure(
         self,
@@ -91,36 +76,25 @@ class Pattern(Instrument):
             )
         if idle_state not in _VALID_IDLE:
             raise ValueError(f"idle_state must be one of {sorted(_VALID_IDLE)}, got {idle_state!r}")
-        bit_idx = self._bit(pin)
-        self.device.allocator.claim(
-            "pattern", sorted(self._configured_pins | self._stuck_pins | {pin})
-        )
-        was_configured = pin in self._configured_pins
-        self._configured_pins.discard(pin)
+        self.device.allocator.claim("pattern", sorted(self._configured_pins | {pin}))
         try:
             self.device.backend.pattern_configure(
-                bit_idx=bit_idx,
+                bit_idx=self._bit(pin),
                 function=function,
                 freq_hz=frequency_hz,
                 duty=duty,
                 idle_state=idle_state,
             )
-        except ValueError:
-            # The backend checks the settings before its first write, so nothing changed.
-            if was_configured:
-                self._configured_pins.add(pin)
-            self._sync_claims()
-            raise
         except Exception:
-            # The pin may be enabled with half its settings, so do not keep using it.
-            self._stuck_pins.add(pin)
-            try:
-                self._disable_stuck_pins()
-            except Exception:
-                log.exception("pattern pin %s could not be disabled after a failed setup", pin)
+            # Nothing reached the hardware, so earlier settings still stand.
+            if self._configured_pins:
+                self.device.allocator.claim("pattern", sorted(self._configured_pins))
+            else:
+                self.device.allocator.release("pattern")
             raise
-        self._stuck_pins.discard(pin)
         self._configured_pins.add(pin)
+        if pin in self._running_pins:
+            self._switch_off(pin)  # the new settings apply from the next start
         return {"configured": True, "pin": pin}
 
     def start(self, pin: str) -> dict[str, Any]:
@@ -129,31 +103,33 @@ class Pattern(Instrument):
             raise InstrumentNotConfigured(
                 f"pattern.configure must be called for {pin!r} before start"
             )
-        self._disable_stuck_pins()
+        for stuck in sorted(self._stuck_pins):
+            self._switch_off(stuck)
         self.device.gate_output("pattern_start", pin=pin, voltage=self.device.current_dio_voltage)
-        bit_idx = self._bit(pin)
-        # Treat an ambiguous SDK start failure as potentially running.
-        self._engine_on = True
-        self.device.backend.pattern_start(bit_idx=bit_idx)
+        self._running_pins.add(pin)
+        try:
+            self.device.backend.pattern_start(bit_idx=self._bit(pin))
+        except Exception:
+            self._stuck_pins.add(pin)
+            try:
+                self._switch_off(pin)
+            except Exception:
+                log.exception("pattern pin %s could not be switched off after a failed start", pin)
+            raise
         return {"started": True, "pin": pin}
 
     def stop(self, pin: str) -> dict[str, Any]:
         self.device.validate_pin(pin)
-        bit_idx = self._bit(pin)
-        self.device.backend.pattern_stop(bit_idx=bit_idx)
-        self._engine_on = False
-        if pin in self._stuck_pins:
-            self._stuck_pins.discard(pin)
-            self._sync_claims()
+        if pin in self._running_pins:
+            self._switch_off(pin)
         return {"stopped": True, "pin": pin}
 
     def is_driving(self) -> bool:
-        return bool(self._stuck_pins) or (self._engine_on and bool(self._configured_pins))
+        return bool(self._running_pins)
 
     def release(self) -> None:
         with contextlib.ExitStack() as stops:
-            for pin in self._configured_pins | self._stuck_pins:
-                stops.callback(self.stop, pin)
+            for pin in self._running_pins:
+                stops.callback(self._switch_off, pin)
         self.device.allocator.release("pattern")
         self._configured_pins.clear()
-        self._stuck_pins.clear()

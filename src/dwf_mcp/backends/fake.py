@@ -475,9 +475,6 @@ class FakeBackend(DwfBackend):
     def pattern_start(self, bit_idx: int) -> None:
         self.pattern_calls.append(("start", {"bit_idx": bit_idx}))
 
-    def pattern_disable(self, bit_idx: int) -> None:
-        self.pattern_calls.append(("disable", {"bit_idx": bit_idx}))
-
     def pattern_stop(self, bit_idx: int) -> None:
         self.pattern_calls.append(("stop", {"bit_idx": bit_idx}))
 

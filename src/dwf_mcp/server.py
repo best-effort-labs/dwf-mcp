@@ -249,6 +249,28 @@ class DwfMcpApp:
         async with self._dispatch_lock:
             return await self._dispatch(name, args, on_record_chunk)
 
+    def _check_output_engine(self, name: str, args: dict[str, Any]) -> None:
+        """Patterns and transmitting protocols share one output engine, and starting
+        either silently stops the other. Refuse instead."""
+        instrument, _, method = name.partition(".")
+        if name == "pattern.start":
+            for other in ("uart", "spi", "i2c", "can"):
+                if other in self.instruments and self.instruments[other].is_driving():
+                    raise PinAllocationError(
+                        f"{other} is using the digital output engine, and a pattern would "
+                        "stop it. Call waveforms.close to free the engine."
+                    )
+            return
+        transmits = instrument in ("spi", "i2c", "can") or (
+            instrument == "uart" and args.get("tx_pin")
+        )
+        pattern = self.instruments.get("pattern")
+        if method == "configure" and transmits and pattern and pattern.is_driving():
+            raise PinAllocationError(
+                f"a pattern is running, and {instrument} would stop it: they share the "
+                "digital output engine. Call pattern.stop on every running pin first."
+            )
+
     async def _dispatch(
         self, name: str, args: dict[str, Any], on_record_chunk: Any
     ) -> dict[str, Any]:
@@ -296,6 +318,7 @@ class DwfMcpApp:
             instrument.tick_idle()
         self._busy_status = {**self._status(), "busy": name}
         try:
+            self._check_output_engine(name, args)
             result = await handler(on_record_chunk=on_record_chunk, **args)
             return cast(dict[str, Any], result)
         except tuple(_ERROR_TYPES.keys()) as exc:
