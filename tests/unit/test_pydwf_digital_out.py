@@ -150,13 +150,17 @@ def test_pattern_pin_that_cannot_be_disabled_stops_the_engine(hw) -> None:
 def test_protocol_reset_switches_off_only_the_pins_it_drove(hw, name, config, pins) -> None:
     backend, engine, protocol = hw
     getattr(backend, f"{name}_configure")(**config)
+    if name == "i2c":
+        backend.i2c_read(0x3C, 1)  # I2C drives nothing before its first transfer
     engine.enabled = {*pins, 9}  # the protocol engine enables its own pins
     protocol.broken = True
     with pytest.raises(RuntimeError):
         getattr(backend, f"{name}_reset")()
     assert engine.enabled == {9}  # the pins go off even if the reset fails
+    engine.enabled = {*pins, 9}
     protocol.broken = False
     getattr(backend, f"{name}_reset")()
+    assert engine.enabled == {9}  # and are tried again after a failure
     writes = engine.writes
     getattr(backend, f"{name}_reset")()
     assert engine.writes == writes
@@ -179,6 +183,36 @@ def test_pins_that_will_not_switch_off_are_retried(hw) -> None:
     engine.broken = set()
     backend.uart_reset()
     assert engine.enabled == set()
+
+
+def test_one_stuck_pin_does_not_keep_the_others_on(hw, monkeypatch) -> None:
+    backend, engine, protocol = hw
+    backend.spi_configure(clk_idx=0, mosi_idx=1, miso_idx=None, cs_idx=3, freq_hz=1e5,
+                          mode=0, cs_polarity="active_low", bit_order="msb")
+    engine.enabled = {0, 1, 3}
+    real = engine.enableSet
+
+    def stuck(bit: int, on: bool) -> None:
+        if bit == 0:
+            raise ValueError("pin stuck")
+        real(bit, on)
+
+    monkeypatch.setattr(engine, "enableSet", stuck)
+    protocol.broken = True
+    with pytest.raises(RuntimeError, match="reset failed"):  # the first error, not the last
+        backend.spi_reset()
+    assert engine.enabled == {0}
+
+
+def test_i2c_sniffing_does_not_claim_to_drive_its_pins(hw) -> None:
+    """The next I2C setup would switch off whatever uses those pins by then."""
+    backend, engine, _ = hw
+    backend.i2c_configure(scl_pin_idx=0, sda_pin_idx=1, rate_hz=1e5, stretch=True, timeout_s=0.1)
+    backend.i2c_spy_start()
+    backend.i2c_spy_stop()
+    engine.enabled = {0}
+    backend.i2c_reset()
+    assert engine.enabled == {0}
 
 
 def test_receive_only_uart_leaves_a_running_pattern_alone(hw) -> None:

@@ -48,7 +48,7 @@ class Pattern(Instrument):
         self.artifacts = artifacts
         self._configured_pins: _Set[str] = set()
         self._running_pins: _Set[str] = set()
-        # Running pins whose start and switch-off both failed. Starting any pin restarts
+        # Running pins that would not switch off. Starting any pin restarts
         # the shared engine, so these must be off first.
         self._stuck_pins: _Set[str] = set()
 
@@ -57,6 +57,7 @@ class Pattern(Instrument):
         return self.device.inventory.subsystem_bit(pin, "digitalout")
 
     def _switch_off(self, pin: str) -> None:
+        self._stuck_pins.add(pin)  # until the stop succeeds
         self.device.backend.pattern_stop(bit_idx=self._bit(pin))
         self._running_pins.discard(pin)
         self._stuck_pins.discard(pin)
@@ -110,7 +111,6 @@ class Pattern(Instrument):
         try:
             self.device.backend.pattern_start(bit_idx=self._bit(pin))
         except Exception:
-            self._stuck_pins.add(pin)
             try:
                 self._switch_off(pin)
             except Exception:

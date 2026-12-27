@@ -110,6 +110,27 @@ async def test_watchdog_retries_a_protocol_that_cannot_be_reset(app, monkeypatch
                 await asyncio.sleep(0.01)
 
 
+async def test_no_transfers_after_a_failed_switch_off(app, monkeypatch):
+    """A transfer would drive pins that the retry may already have switched off."""
+    monkeypatch.setenv("DWF_OUTPUT_TIMEOUT_S", "0.05")
+    async with app.lifespan(None):
+        await app.call_tool("spi.configure", {
+            "clk_pin": "dio0", "mosi_pin": "dio1", "cs_pin": "dio2",
+            "frequency_hz": 100_000, "mode": 0,
+        })
+        # A finished, uncollected capture keeps the session open past the timeout.
+        await app.call_tool("logic.record_start", {
+            "pins": ["dio7"], "sample_rate_hz": 1e6, "duration_s": 1,
+        })
+        reset = Broken(app, monkeypatch, "spi_reset")
+        async with asyncio.timeout(2):
+            while not reset.calls:
+                await asyncio.sleep(0.01)
+        refused = await app.call_tool("spi.write", {"data": [1]})
+        assert error_type(refused) == "InstrumentNotConfigured"
+        assert claims(app, "spi") and app.instruments["spi"].is_driving()
+
+
 # --- pattern ---
 
 
@@ -150,6 +171,19 @@ async def test_stuck_pattern_pin_blocks_start_until_it_is_off(app, monkeypatch):
     assert (await app.call_tool("pattern.start", {"pin": "dio0"}))["started"]
     await app.call_tool("pattern.stop", {"pin": "dio0"})
     assert not app.instruments["pattern"].is_driving()
+
+
+async def test_failed_pattern_stop_blocks_the_next_start(app, monkeypatch):
+    await run_pattern(app, "dio0", "dio1")
+    await app.call_tool("pattern.configure", {"pin": "dio2", **PATTERN})
+    stop = Broken(app, monkeypatch, "pattern_stop")
+    with pytest.raises(RuntimeError):
+        await app.call_tool("pattern.stop", {"pin": "dio0"})
+    with pytest.raises(RuntimeError, match="pattern_stop"):
+        await app.call_tool("pattern.start", {"pin": "dio2"})
+    stop.on = False
+    assert (await app.call_tool("pattern.start", {"pin": "dio2"}))["started"]
+    assert ("stop", {"bit_idx": 0}) in app.device.backend.pattern_calls
 
 
 async def test_configuring_a_running_pin_switches_it_off_until_the_next_start(app):

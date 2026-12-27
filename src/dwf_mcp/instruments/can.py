@@ -109,9 +109,10 @@ class CAN(Instrument):
 
     def release(self) -> None:
         if self._configured or self._stuck:
+            # If the reset fails, allow no more transfers: they would drive the pins again.
+            self._configured, self._stuck = False, True
             self.device.backend.can_reset()
         self.device.allocator.release("can")
-        self._configured = False
         self._stuck = False
 
     def _require_configured(self) -> None:

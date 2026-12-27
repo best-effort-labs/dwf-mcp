@@ -153,9 +153,10 @@ class I2C(Instrument):
 
     def release(self) -> None:
         if self._configured or self._stuck:
+            # If the reset fails, allow no more transfers: they would drive the pins again.
+            self._configured, self._stuck = False, True
             self.device.backend.i2c_reset()
         self.device.allocator.release("i2c")
-        self._configured = False
         self._stuck = False
         self._sda_pin = None
         self._scl_pin = None

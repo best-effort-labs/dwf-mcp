@@ -155,9 +155,10 @@ class SPI(Instrument):
 
     def release(self) -> None:
         if self._configured or self._stuck:
+            # If the reset fails, allow no more transfers: they would drive the pins again.
+            self._configured, self._stuck = False, True
             self.device.backend.spi_reset()
         self.device.allocator.release("spi")
-        self._configured = False
         self._stuck = False
         self._mosi_pin = None
         self._miso_pin = None

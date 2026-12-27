@@ -58,6 +58,8 @@ class PydwfBackend(DwfBackend):
         self._patterns: dict[int, tuple[Any, int, int, int, Any]] = {}
         self._patterns_on: set[int] = set()
         self._protocol_pins: dict[str, set[int]] = {}  # pins each protocol may drive
+        # Set up, but not driven before the first transfer: the I2C sniffer never drives.
+        self._i2c_pins: tuple[int, ...] = ()
         # SPI chip-select state, set by spi_configure (None = no CS pin).
         self._spi_cs_idx: int | None = None
         self._spi_cs_assert_level = 0
@@ -442,7 +444,7 @@ class PydwfBackend(DwfBackend):
     def i2c_configure(self, scl_pin_idx: int, sda_pin_idx: int, rate_hz: float,
                       stretch: bool, timeout_s: float) -> None:
         i2c = self._i2c
-        self._protocol_drives("i2c", scl_pin_idx, sda_pin_idx)
+        self._i2c_pins = (scl_pin_idx, sda_pin_idx)
         i2c.sclSet(scl_pin_idx)
         i2c.sdaSet(sda_pin_idx)
         i2c.rateSet(rate_hz)
@@ -453,15 +455,18 @@ class PydwfBackend(DwfBackend):
         self._protocol_reset("i2c", self._i2c)
 
     def i2c_write(self, address: int, data: bytes) -> int:
+        self._protocol_drives("i2c", *self._i2c_pins)
         # pydwf FDwfDigitalI2cWrite expects an 8-bit address (7-bit addr << 1).
         return int(self._i2c.write(address << 1, list(data)))
 
     def i2c_read(self, address: int, length: int) -> bytes:
+        self._protocol_drives("i2c", *self._i2c_pins)
         # Returns Tuple[int, List[int]]: (nak, data).
         _nak, rx = self._i2c.read(address << 1, length)
         return bytes(rx)
 
     def i2c_write_read(self, address: int, write_data: bytes, read_length: int) -> bytes:
+        self._protocol_drives("i2c", *self._i2c_pins)
         # Returns Tuple[int, List[int]]: (nak, data).
         _nak, rx = self._i2c.writeRead(address << 1, list(write_data), read_length)
         return bytes(rx)
@@ -607,7 +612,8 @@ class PydwfBackend(DwfBackend):
         try:
             dout.enableSet(bit_idx, False)
         except Exception:
-            dout.configure(False)  # better every pattern off than this one still on
+            with suppress(Exception):
+                dout.configure(False)  # better every pattern off than this one still on
             raise
         dout.configure(bool(self._patterns_on))  # resume the others
 
@@ -615,15 +621,22 @@ class PydwfBackend(DwfBackend):
         self._protocol_pins.setdefault(name, set()).update(p for p in pins if p is not None)
 
     def _protocol_reset(self, name: str, engine: Any) -> None:
-        """Reset a protocol engine and switch off the pins it drove. Pins that fail stay
-        listed, so the next reset tries them again."""
+        """Reset a protocol engine and switch off the pins it drove. Try every step, and
+        keep the pins listed until all succeed, so the next reset tries them again."""
         pins = self._protocol_pins.get(name, set())
+        failures: list[Exception] = []
         try:
             engine.reset()
-        finally:
-            for pin in sorted(pins):
+        except Exception as exc:
+            failures.append(exc)
+        for pin in sorted(pins):
+            try:
                 self._digital_out.enableSet(pin, False)
-                pins.discard(pin)
+            except Exception as exc:
+                failures.append(exc)
+        if failures:
+            raise failures[0]
+        pins.clear()
 
     # --- DIO (DigitalIO) ----------------------------------------------------
 
