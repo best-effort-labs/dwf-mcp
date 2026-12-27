@@ -161,6 +161,8 @@ class Scope(Instrument):
                 buffer_size=buffer_size,
                 mode="Single",
             )
+            # The device rounds the rate to a whole clock divider.
+            sample_rate_hz = self.device.backend.scope_sample_rate_get()
         except Exception:
             self.device.allocator.release("scope")
             raise
@@ -173,7 +175,7 @@ class Scope(Instrument):
             "buffer_size": buffer_size,
         }
         self._mode = "buffer"
-        return {"configured": True}
+        return {"configured": True, "sample_rate_hz": sample_rate_hz}
 
     def set_trigger(
         self,
@@ -305,6 +307,7 @@ class Scope(Instrument):
                 sample_rate_hz=sample_rate_hz,
                 duration_s=duration_s,
             )
+            sample_rate_hz = self.device.backend.scope_sample_rate_get()
             self.device.backend.scope_record_arm()
         except Exception:
             self.device.allocator.release("scope")
@@ -357,7 +360,7 @@ class Scope(Instrument):
 
         self._sessions[record_id] = session
         self._mode = "record"
-        return {"record_id": record_id}
+        return {"record_id": record_id, "sample_rate_hz": sample_rate_hz}
 
     def record_status(self, record_id: str) -> dict[str, Any]:
         session = self._sessions.get(record_id)

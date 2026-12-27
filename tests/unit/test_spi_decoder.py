@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from dwf_mcp.instruments.decoder.spi import SpiDecoder
 
@@ -17,8 +18,8 @@ def _spi_samples(
     """Build a synthetic (n, 16) uint8 SPI capture.
 
     Column layout: CLK=0, MOSI=1, MISO=2 (loopback = MOSI), CS=3 (active-low).
-    Mode 0 (CPOL=0,CPHA=0): idle CLK=0, sample on rising edge.
-    Mode 3 (CPOL=1,CPHA=1): idle CLK=1, sample on falling edge (active phase entry).
+    CPHA=0: data is valid at the first clock edge and changes at the second.
+    CPHA=1: data changes at the first clock edge and is valid at the second.
     """
     cpol = mode >> 1
 
@@ -44,18 +45,20 @@ def _spi_samples(
             else:
                 bits.append((word_val >> i) & 1)
 
-        # CS asserts; first bit pre-loaded on MOSI (CPHA=0 / CPHA=1 both handled same way here)
-        first_bit = bits[0]
+        # CS asserts. CPHA=1 has no valid data yet: show the wrong level.
+        cpha = mode & 1
+        first_bit = 1 - bits[0] if cpha else bits[0]
         for _ in range(sph):
             rows.append(r(cpol, first_bit, first_bit, 0))
 
         for i, bit in enumerate(bits):
             active_clk = 1 - cpol
-            # Sample edge
-            for _ in range(sph):
-                rows.append(r(active_clk, bit, bit, 0))
-            # Return to idle clock; next bit pre-loaded
-            next_bit = bits[i + 1] if i + 1 < len(bits) else 0
+            # First edge. With CPHA=1 the data changes just after it, as on a real bus.
+            for j in range(sph):
+                level = 1 - bit if cpha and j == 0 else bit
+                rows.append(r(active_clk, level, level, 0))
+            # Return to idle clock. CPHA=0 changes data here; CPHA=1 holds it.
+            next_bit = bit if cpha else bits[i + 1] if i + 1 < len(bits) else 0
             for _ in range(sph):
                 rows.append(r(cpol, next_bit, next_bit, 0))
 
@@ -199,3 +202,10 @@ def test_streaming_arbitrary_chunk_boundaries() -> None:
         for a, b in zip(out, expected, strict=False):
             assert a.mosi == b.mosi, f"cut={cut} mosi mismatch"
             assert a.word_index == b.word_index
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2, 3])
+def test_every_mode_samples_the_edge_where_data_is_stable(mode: int) -> None:
+    samples, pin_map = _spi_samples([0xA5, 0x3C], mode=mode)
+    txns = SpiDecoder().decode(samples, pin_map, sample_rate_hz=SAMPLE_RATE, mode=mode)
+    assert [t.mosi for t in txns] == [b"\xa5", b"\x3c"]

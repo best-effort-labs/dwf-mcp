@@ -175,7 +175,7 @@ async def test_scope_configure_capture_close_flow(tmp_path) -> None:
     cfg = await app.call_tool("scope.configure", {
         "channels": [1], "range_v": 5.0, "sample_rate_hz": 1_000_000, "buffer_size": 512,
     })
-    assert cfg == {"configured": True}
+    assert cfg == {"configured": True, "sample_rate_hz": 1_000_000}
     cap = await app.call_tool("scope.capture", {})
     assert "path" in cap
     assert "ch1" in cap["summary"]

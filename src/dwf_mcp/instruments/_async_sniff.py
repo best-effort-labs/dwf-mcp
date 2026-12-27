@@ -103,7 +103,9 @@ def start_observe_session(
     sample_rate_hz: float,
     max_duration_s: float,
     meta: dict[str, Any],
-    decoder: Any | None = None,
+    decoder: Any,
+    decoder_config: dict[str, Any],
+    stream_decode: bool,
 ) -> _AsyncSniffSession:
     """Claim DigitalIn observer, arm record mode, spawn ``record_loop`` task.
 
@@ -114,7 +116,10 @@ def start_observe_session(
     :class:`_AsyncSniffSession` so per-protocol ``*_stop`` methods can recover
     their configuration without threading separate state.
 
-    When ``decoder`` is provided, ``on_chunk_sync`` is installed so that the live
+    ``decoder.init`` gets the rate the device really uses, before anything is captured,
+    so a rate too low to decode or too high to store is refused here.
+
+    With ``stream_decode``, ``on_chunk_sync`` is installed so that the live
     capture loop feeds each chunk through ``decoder.feed(...)`` and appends the
     result to ``session.transactions``. ``_AsyncSniffSession.streaming_decode``
     is set to True so the corresponding stop uses the streaming branch.
@@ -126,6 +131,11 @@ def start_observe_session(
             sample_rate_hz=sample_rate_hz,
             duration_s=max_duration_s,
         )
+        sample_rate_hz = device.backend.logic_sample_rate_get()
+        meta["sample_rate_hz"] = sample_rate_hz
+        if not stream_decode:
+            check_memory_cap(sample_rate_hz, max_duration_s, n_pins=pin_mask.bit_count())
+        decoder.init(sample_rate_hz=sample_rate_hz, **decoder_config)
         device.backend.logic_record_arm()
     except Exception:
         try:
@@ -153,10 +163,10 @@ def start_observe_session(
         allocator_key=allocator_key,
         started_at=time.monotonic(),
         meta=meta,
-        decoder=decoder,
-        streaming_decode=(decoder is not None),
+        decoder=decoder if stream_decode else None,
+        streaming_decode=stream_decode,
     )
-    if decoder is not None:
+    if stream_decode:
         # NOTE: closure captures `session` and `decoder` via default-arg binding to
         # avoid late-binding surprises. Decoder exceptions from feed() propagate out
         # of process_chunk → record_loop catches them, sets r.error + r.done. Do NOT

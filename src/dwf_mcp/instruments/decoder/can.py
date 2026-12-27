@@ -176,7 +176,11 @@ class CanDecoder(Decoder):
                 consumed = min(i, n)
                 continue
 
-            trailing = 1 + 1 + 1 + 7 + 3 + 4  # CRC delim + ACK + ACK delim + EOF + IFS + slack
+            # After the CRC come its delimiter, the ACK slot, the ACK delimiter and 7
+            # end-of-frame bits; the next frame can start 3 bits later. A dominant bit from
+            # the ACK delimiter on is an error flag, so then skip past that as well.
+            clean_end = all(sample_bit(bits_through_crc + k) for k in range(2, 10))
+            trailing = 10.5 if clean_end else 17
             advance = max(1, int(samples_per_bit * (bits_through_crc + trailing)))
             i = sof_i + advance
             consumed = min(i, n)

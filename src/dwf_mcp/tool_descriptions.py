@@ -64,7 +64,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "can.receive": (
         "Block until one CAN frame arrives on the configured bus (or timeout) and return "
-        "its ID, data, and error count."
+        "its ID, data, and any frame error."
     ),
 
     # --- Decoder (post-process logic captures) ---
@@ -122,7 +122,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "i2c.read": (
         "Read N bytes from an I2C peripheral at the given 7-bit address using the "
-        "configured master engine."
+        "configured master engine; ack is false and data is empty if it didn't answer."
     ),
     "i2c.scan": (
         "Scan all 7-bit I2C addresses and return responsive devices (requires i2c.configure "

@@ -107,11 +107,14 @@ Jumperless-routed analog signals pass through the breadboard's routing fabric. T
 
 On the ADP2230, `dio.set_pull` applies to the **entire DIO bank**, not the individual pin. The SDK expands a single-pin pull configuration to all 16 pins in the bank (0xFFFF). If you need only one pin to have a pull, set all other pins explicitly with `dio.set_pull` calls, or note the bank-wide change in your procedure.
 
-### Protocol.SPI / DigitalIn Coexistence
+### Protocol Masters / DigitalIn Coexistence
 
 The AD3 SPI protocol engine uses DigitalIn internally. Therefore `spi.configure` (active master) cannot coexist with a `sniff.spi_start` (observe-mode DigitalIn) on the same device at the same time. For SPI, use either the active master *or* the sniffer — not both simultaneously.
 
-I2C, UART, and CAN do not have this constraint: their sniff paths use separate engine blocks and can coexist with active masters (see `sniff.i2c_start` concurrency example in the protocols recipes).
+I2C, UART and CAN also receive through DigitalIn, so an async sniff and an active master affect each other:
+
+- UART and CAN sends are captured, but `uart.read` and `can.receive` return nothing after a sniff or logic capture. Call `uart.configure` or `can.configure` again first.
+- `sniff.i2c_start` records nothing while the same device is the I2C master. Use it to watch another master.
 
 ### TOP_RAIL and RP2350B GPIO Voltage Tolerance
 

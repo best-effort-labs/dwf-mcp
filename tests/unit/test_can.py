@@ -99,7 +99,7 @@ def test_send_standard_id_too_large_raises(can: CAN) -> None:
 
 def test_receive_frame(can: CAN) -> None:
     fake: FakeBackend = can.device.backend  # type: ignore[assignment]
-    fake.set_can_canned_frame(id=0x456, data=b"\xDE\xAD", extended=False, error_count=0)
+    fake.set_can_canned_frame(id=0x456, data=b"\xDE\xAD", extended=False, error_code=0)
     can.configure(tx_pin="dio0", rx_pin="dio1", bit_rate=500_000)
     result = can.receive()
     assert result["id"] == 0x456
@@ -117,12 +117,14 @@ def test_receive_timeout_returns_none_id(can: CAN) -> None:
     assert result["error_count"] == 0
 
 
-def test_receive_propagates_error_count(can: CAN) -> None:
+@pytest.mark.parametrize(("code", "error"), [(0, None), (2, "bit stuffing"), (3, "CRC")])
+def test_receive_reports_a_bad_frame(can: CAN, code: int, error: str | None) -> None:
     fake: FakeBackend = can.device.backend  # type: ignore[assignment]
-    fake.set_can_canned_frame(id=0x1, data=b"\x00", extended=False, error_count=5)
+    fake.set_can_canned_frame(id=0x1, data=b"\x00", extended=False, error_code=code)
     can.configure(tx_pin="dio0", rx_pin="dio1", bit_rate=500_000)
     result = can.receive()
-    assert result["error_count"] == 5
+    assert result["error"] == error
+    assert result["error_count"] == (1 if error else 0)
 
 
 def test_unconfigured_raises(can: CAN) -> None:

@@ -157,8 +157,8 @@ def test_i2c_read_returns_canned_bytes() -> None:
     b.open()
     b.set_i2c_reads({0x50: b"\xde\xad\xbe\xef"})
     b.i2c_configure(scl_pin_idx=0, sda_pin_idx=1, rate_hz=100_000, stretch=True, timeout_s=0.1)
-    assert b.i2c_read(address=0x50, length=4) == b"\xde\xad\xbe\xef"
-    assert b.i2c_read(address=0x50, length=2) == b"\xde\xad"
+    assert b.i2c_read(address=0x50, length=4) == (b"\xde\xad\xbe\xef", 0)
+    assert b.i2c_read(address=0x50, length=2) == (b"\xde\xad", 0)
 
 
 def test_i2c_write_read_roundtrip() -> None:
@@ -166,7 +166,7 @@ def test_i2c_write_read_roundtrip() -> None:
     b.open()
     b.set_i2c_reads({0x50: b"\x01\x02"})
     b.i2c_configure(scl_pin_idx=0, sda_pin_idx=1, rate_hz=100_000, stretch=True, timeout_s=0.1)
-    assert b.i2c_write_read(address=0x50, write_data=b"\x10", read_length=2) == b"\x01\x02"
+    assert b.i2c_write_read(address=0x50, write_data=b"\x10", read_length=2) == (b"\x01\x02", 0)
 
 
 def test_fake_dd_device_shape() -> None:

@@ -70,7 +70,7 @@ class Protocol:
         self.resets += 1
 
     def __getattr__(self, name: str):
-        return lambda *a: (b"", 0)
+        return lambda *a: (0, b"")
 
 
 @pytest.fixture

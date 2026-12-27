@@ -13,11 +13,11 @@ from dwf_mcp.device import DwfDevice
 from dwf_mcp.instrument import Instrument
 from dwf_mcp.instruments._async_sniff import (
     _AsyncSniffSession,
-    check_memory_cap,
     reap_completed_sessions,
     start_observe_session,
     stream_observe_session,
 )
+from dwf_mcp.instruments.can import can_error_name
 from dwf_mcp.instruments.decoder.can import CanDecoder
 from dwf_mcp.instruments.decoder.i2c import I2cDecoder
 from dwf_mcp.instruments.decoder.spi import SpiDecoder
@@ -431,7 +431,7 @@ class Sniff(Instrument):
                 duration_s=duration_s,
                 poll_interval_s=poll_interval_s,
             )
-            error_count = sum(1 for *_, ec in raw_frames if ec)
+            error_count = sum(1 for *_, code in raw_frames if code)
             records = [
                 {
                     "timestamp_s": ts,
@@ -442,11 +442,11 @@ class Sniff(Instrument):
                     "data": data,
                     "crc_valid": None,
                     "ack_received": None,
-                    "error_type": None,
-                    "error": bool(ec),
-                    "error_detail": f"error_count={ec}" if ec else None,
+                    "error_type": can_error_name(code),
+                    "error": bool(code),
+                    "error_detail": f"{can_error_name(code)} error" if code else None,
                 }
-                for ts, fid, data, ext, ec in raw_frames
+                for ts, fid, data, ext, code in raw_frames
             ]
             try:
                 result = self.artifacts.write_parquet(
@@ -490,8 +490,6 @@ class Sniff(Instrument):
         pins = [p for p in [clk_pin, mosi_pin, miso_pin, cs_pin] if p is not None]
         for p in pins:
             self.device.validate_pin(p)
-        if not stream_decode:
-            check_memory_cap(sample_rate_hz, max_duration_s, n_pins=len(pins))
         pin_mask = sum(1 << _dio_index(p) for p in pins)
 
         sniff_id = str(uuid.uuid4())
@@ -508,18 +506,11 @@ class Sniff(Instrument):
             "mode": mode,
             "output_path": output_path,
         }
-        decoder_inst: Any | None = None
-        if stream_decode:
-            pin_map: dict[str, int] = {
-                "clk":  _dio_index(clk_pin),
-                "mosi": _dio_index(mosi_pin),
-            }
-            if miso_pin is not None and miso_pin in pins:
-                pin_map["miso"] = _dio_index(miso_pin)
-            if cs_pin is not None and cs_pin in pins:
-                pin_map["cs"] = _dio_index(cs_pin)
-            decoder_inst = SpiDecoder()
-            decoder_inst.init(pin_map, sample_rate_hz=sample_rate_hz, mode=mode)
+        pin_map = {"clk": _dio_index(clk_pin), "mosi": _dio_index(mosi_pin)}
+        if miso_pin is not None:
+            pin_map["miso"] = _dio_index(miso_pin)
+        if cs_pin is not None:
+            pin_map["cs"] = _dio_index(cs_pin)
         session = start_observe_session(
             device=self.device,
             allocator_key=allocator_key,
@@ -527,7 +518,9 @@ class Sniff(Instrument):
             sample_rate_hz=sample_rate_hz,
             max_duration_s=max_duration_s,
             meta=meta,
-            decoder=decoder_inst,
+            decoder=SpiDecoder(),
+            decoder_config={"pin_map": pin_map, "mode": mode},
+            stream_decode=stream_decode,
         )
         self._spi_sessions[sniff_id] = session
         reap_completed_sessions(self._spi_sessions, self.device)
@@ -612,8 +605,6 @@ class Sniff(Instrument):
             raise ValueError(
                 f"I2C decode requires >=4x oversampling, got {rate / float(clock_hz):.1f}x"
             )
-        if not stream_decode:
-            check_memory_cap(rate, max_duration_s, n_pins=2)
 
         sniff_id = str(uuid.uuid4())
         allocator_key = f"sniff_i2c_{sniff_id}"
@@ -627,16 +618,6 @@ class Sniff(Instrument):
             "max_duration_s": max_duration_s,
             "output_path": output_path,
         }
-        decoder_inst: Any | None = None
-        if stream_decode:
-            decoder_inst = I2cDecoder()
-            decoder_inst.init(
-                {
-                    "sda": _dio_index(sda_pin),
-                    "scl": _dio_index(scl_pin),
-                },
-                sample_rate_hz=rate,
-            )
         session = start_observe_session(
             device=self.device,
             allocator_key=allocator_key,
@@ -644,7 +625,9 @@ class Sniff(Instrument):
             sample_rate_hz=rate,
             max_duration_s=max_duration_s,
             meta=meta,
-            decoder=decoder_inst,
+            decoder=I2cDecoder(),
+            decoder_config={"pin_map": {"sda": _dio_index(sda_pin), "scl": _dio_index(scl_pin)}},
+            stream_decode=stream_decode,
         )
         self._async_sessions[sniff_id] = session
         reap_completed_sessions(self._async_sessions, self.device)
@@ -734,8 +717,6 @@ class Sniff(Instrument):
             raise ValueError(
                 f"UART decode requires >=4x oversampling, got {rate / float(baud):.1f}x"
             )
-        if not stream_decode:
-            check_memory_cap(rate, max_duration_s, n_pins=1)
 
         sniff_id = str(uuid.uuid4())
         allocator_key = f"sniff_uart_{sniff_id}"
@@ -752,18 +733,6 @@ class Sniff(Instrument):
             "max_duration_s": max_duration_s,
             "output_path": output_path,
         }
-        decoder_inst: Any | None = None
-        if stream_decode:
-            decoder_inst = UartDecoder()
-            decoder_inst.init(
-                {"rx": _dio_index(rx_pin)},
-                sample_rate_hz=rate,
-                baud=baud,
-                data_bits=data_bits,
-                parity=parity,
-                stop_bits=stop_bits,
-                polarity=polarity,
-            )
         session = start_observe_session(
             device=self.device,
             allocator_key=allocator_key,
@@ -771,7 +740,12 @@ class Sniff(Instrument):
             sample_rate_hz=rate,
             max_duration_s=max_duration_s,
             meta=meta,
-            decoder=decoder_inst,
+            decoder=UartDecoder(),
+            decoder_config={
+                "pin_map": {"rx": _dio_index(rx_pin)}, "baud": baud, "data_bits": data_bits,
+                "parity": parity, "stop_bits": stop_bits, "polarity": polarity,
+            },
+            stream_decode=stream_decode,
         )
         self._async_sessions[sniff_id] = session
         reap_completed_sessions(self._async_sessions, self.device)
@@ -856,8 +830,6 @@ class Sniff(Instrument):
             raise ValueError(
                 f"CAN decode requires >=8x oversampling, got {rate / float(bitrate):.1f}x"
             )
-        if not stream_decode:
-            check_memory_cap(rate, max_duration_s, n_pins=1)
 
         sniff_id = str(uuid.uuid4())
         allocator_key = f"sniff_can_{sniff_id}"
@@ -870,14 +842,6 @@ class Sniff(Instrument):
             "max_duration_s": max_duration_s,
             "output_path": output_path,
         }
-        decoder_inst: Any | None = None
-        if stream_decode:
-            decoder_inst = CanDecoder()
-            decoder_inst.init(
-                {"rx": _dio_index(rx_pin)},
-                sample_rate_hz=rate,
-                bitrate=bitrate,
-            )
         session = start_observe_session(
             device=self.device,
             allocator_key=allocator_key,
@@ -885,7 +849,9 @@ class Sniff(Instrument):
             sample_rate_hz=rate,
             max_duration_s=max_duration_s,
             meta=meta,
-            decoder=decoder_inst,
+            decoder=CanDecoder(),
+            decoder_config={"pin_map": {"rx": _dio_index(rx_pin)}, "bitrate": bitrate},
+            stream_decode=stream_decode,
         )
         self._async_sessions[sniff_id] = session
         reap_completed_sessions(self._async_sessions, self.device)

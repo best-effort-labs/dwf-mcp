@@ -126,18 +126,25 @@ class I2C(Instrument):
     def read(self, address: int, length: int) -> dict[str, Any]:
         self._require_configured()
         self.device.gate_protocol("i2c.read")
-        data = self.device.backend.i2c_read(address=address, length=length)
-        return {"address": address, "data_hex": data.hex(), "data": list(data)}
+        data, nak = self.device.backend.i2c_read(address=address, length=length)
+        return self._read_result(address, data, nak)
 
     def write_read(
         self, address: int, write: list[int] | bytes, read_length: int
     ) -> dict[str, Any]:
         self._require_configured()
         self.device.gate_protocol("i2c.write_read")
-        data = self.device.backend.i2c_write_read(
+        data, nak = self.device.backend.i2c_write_read(
             address=address, write_data=_to_bytes(write), read_length=read_length,
         )
-        return {"address": address, "data_hex": data.hex(), "data": list(data)}
+        return self._read_result(address, data, nak)
+
+    @staticmethod
+    def _read_result(address: int, data: bytes, nak: int) -> dict[str, Any]:
+        if nak:
+            data = b""  # the buffer is filled even if nothing answered
+        return {"address": address, "ack": nak == 0, "nak_count": nak,
+                "data_hex": data.hex(), "data": list(data)}
 
     def scan(self) -> dict[str, Any]:
         self._require_configured()

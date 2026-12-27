@@ -223,3 +223,16 @@ def test_streaming_chunk_inside_frame_carries_correctly() -> None:
     second.extend(decoder.finalize())
     assert len(second) == 1
     assert second[0].data == b"X"
+
+
+@pytest.mark.parametrize("error", [-0.02, 0.0, 0.02])
+def test_decode_back_to_back_bytes_from_a_mismatched_clock(error: float) -> None:
+    """Each start bit must resync the decoder, or the error adds up until bytes break."""
+    data = bytes(range(256))
+    bits = [1, 1] + [b for v in data for b in (0, *((v >> i) & 1 for i in range(8)), 1)] + [1, 1]
+    t = np.arange(int(len(bits) * 10 / (1 + error))) * (1 + error) / 10
+    samples = np.zeros((len(t), 16), dtype=np.uint8)
+    samples[:, 0] = np.array(bits, dtype=np.uint8)[t.astype(int)]
+    frames = UartDecoder().decode(samples, {"rx": 0}, sample_rate_hz=96_000.0, baud=9600)
+    assert b"".join(f.data for f in frames) == data
+    assert not any(f.error for f in frames)

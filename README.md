@@ -18,7 +18,7 @@ Most MCP servers hand a model a pile of tool schemas and hope it figures out the
 - **Frequency domain** — FFT spectrum analyzer, Bode gain/phase sweeps, and full complex-impedance analysis (`|Z|`, phase, R/X, C/L, Q/D vs. frequency). All three hardware-validated.
 - **Digital I/O** — logic analyzer (buffer + streaming record), pattern generator, and per-pin DIO with drive-strength, pull-mode, and I/O-voltage control on devices that support it.
 - **Protocol masters** — I2C, SPI, UART, and CAN engines that talk to real chips without bit-banging.
-- **Protocol sniffing** — passive I2C/SPI/UART/CAN observers that **coexist with active masters on the same wires** (DigitalIn-based observe mode), plus software decoders that run over any recorded logic capture after the fact.
+- **Protocol sniffing** — passive I2C/SPI/UART/CAN observers that record a live bus in the background, including this device's own UART and CAN sends (DigitalIn-based observe mode), plus software decoders that run over any recorded logic capture after the fact.
 - **Safety by construction** — output-enabling calls (supply enable, AWG start, pattern start, DIO set/voltage, protocol outputs) pass a `SafetyPolicy` gate (voltage/current/amplitude caps set at open time), and every decision is logged to `dwf-safety.log`.
 
 ## Supported hardware
@@ -174,9 +174,9 @@ The LLM can then load the npz and reason about the waveform, or call further too
 
 The npz carries gain (dB) and phase (deg) per frequency; the agent reads off the slope and resonance directly, and the −3 dB corner via the cookbook's validated `bode_f3db` formula. `impedance.configure`/`measure` follow the same shape (add a series reference resistor) and return `|Z|`, phase, and the derived R/X, C/L, Q/D — see `dwf://cookbook/freq-domain` for the recipes and the math.
 
-### 3. Sniff an I2C bus concurrently with active master
+### 3. Sniff an I2C bus driven by another master
 
-`sniff.i2c_start/stop` (observe-mode) uses DigitalIn, while `i2c.scan/write/read` use the protocol engine — they don't conflict on the same wires.
+`sniff.i2c_start/stop` records in the background while your board talks to its own sensors. It can't see I2C traffic from the WaveForms device itself.
 
 ```jsonc
 {"name": "waveforms_open", "arguments": {}}
@@ -188,11 +188,7 @@ The npz carries gain (dB) and phase (deg) per frequency; the agent reads off the
 }}
 // → {"sniff_id": "..."}
 
-// Meanwhile, fire an active master scan on the SAME wires.
-{"name": "i2c_configure", "arguments": {
-  "sda_pin": "dio0", "scl_pin": "dio1", "clock_hz": 100000
-}}
-{"name": "i2c_scan", "arguments": {}}
+// Meanwhile, let your board run its I2C transactions.
 
 // Stop the sniff, get back the decoded transactions.
 {"name": "sniff_i2c_stop", "arguments": {"sniff_id": "..."}}
