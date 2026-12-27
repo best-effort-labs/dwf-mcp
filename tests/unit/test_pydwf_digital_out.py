@@ -127,7 +127,7 @@ def test_failed_pattern_start_never_enables_the_pin(hw) -> None:
 
 def test_pattern_pin_that_cannot_be_disabled_stops_the_engine(hw) -> None:
     backend, engine, _ = hw
-    for bit in (0, 1):
+    for bit in (0, 1, 2):
         backend.pattern_configure(bit_idx=bit, **CLOCK)
         backend.pattern_start(bit)
     engine.broken = {"enableSet"}
@@ -135,6 +135,8 @@ def test_pattern_pin_that_cannot_be_disabled_stops_the_engine(hw) -> None:
         backend.pattern_stop(0)
     assert not engine.running
     engine.broken = set()
+    backend.pattern_stop(2)
+    assert not engine.running  # resuming pin 1 would drive pin 0 as well
     backend.pattern_stop(0)
     assert engine.driven() == {1}
 

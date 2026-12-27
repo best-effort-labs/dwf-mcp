@@ -57,6 +57,7 @@ class PydwfBackend(DwfBackend):
         # Patterns and protocols share one DigitalOut engine (see _digital_out).
         self._patterns: dict[int, tuple[Any, int, int, int, Any]] = {}
         self._patterns_on: set[int] = set()
+        self._patterns_stuck: set[int] = set()  # would not disable, so the engine stays off
         self._protocol_pins: dict[str, set[int]] = {}  # pins each protocol may drive
         # Set up, but not driven before the first transfer: the I2C sniffer never drives.
         self._i2c_pins: tuple[int, ...] = ()
@@ -247,6 +248,7 @@ class PydwfBackend(DwfBackend):
         self._info = None
         self._patterns.clear()
         self._patterns_on.clear()
+        self._patterns_stuck.clear()
         self._protocol_pins.clear()
 
     @property
@@ -609,13 +611,16 @@ class PydwfBackend(DwfBackend):
     def pattern_stop(self, bit_idx: int) -> None:
         dout = self._digital_out
         self._patterns_on.discard(bit_idx)
+        self._patterns_stuck.add(bit_idx)
         try:
             dout.enableSet(bit_idx, False)
         except Exception:
             with suppress(Exception):
                 dout.configure(False)  # better every pattern off than this one still on
             raise
-        dout.configure(bool(self._patterns_on))  # resume the others
+        self._patterns_stuck.discard(bit_idx)
+        # Resume the others, unless that would drive a stuck pin too.
+        dout.configure(bool(self._patterns_on) and not self._patterns_stuck)
 
     def _protocol_drives(self, name: str, *pins: int | None) -> None:
         self._protocol_pins.setdefault(name, set()).update(p for p in pins if p is not None)
