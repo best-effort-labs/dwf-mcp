@@ -93,11 +93,11 @@ class PydwfBackend(DwfBackend):
         """Loaded on first use, so the server starts and can explain a missing library."""
         try:
             return DwfLibrary()
-        except PyDwfError as exc:
+        except (PyDwfError, AttributeError) as exc:  # AttributeError: no dwf.dll on Windows
             raise DwfBackendError(
                 "Digilent's WaveForms library (libdwf) could not be loaded. Install WaveForms: "
                 "https://github.com/best-effort-labs/dwf-mcp#install "
-                f"(cause: {exc.__cause__ or exc})"
+                f"(cause: {exc.__cause__ or exc.__context__ or exc})"
             ) from exc
 
     def _query_configs(self, device_index: int) -> list[DeviceConfig]:
