@@ -59,7 +59,7 @@ One-liner per tool, sourced from `TOOL_DESCRIPTIONS` in `tool_descriptions.py`.
 | `dio.set` | Drive a DIO pin to a logic high or low; requires set_direction('out') to have been called first. |
 | `dio.set_direction` | Set a DIO pin's direction to 'in' (high-impedance input) or 'out' (driven output); call before dio.set or dio.read. |
 | `dio.set_drive` | Set the output drive strength (mA) and slew rate for a DIO bank — use on devices that expose per-bank drive control (e.g. ADP2230). |
-| `dio.set_pull` | Configure the pull resistor mode (up / down / none / keeper) for a DIO pin; on bank-global devices (ADP2230) this applies to the whole bank. |
+| `dio.set_pull` | Configure the pull resistor mode (up / down / none / keeper) for a DIO pin; on bank-global devices (AD3, ADP2230) this applies to the whole bank. DIO pulls switch off on close or idle timeout. |
 | `dio.set_voltage` | Set the DIO logic voltage level (e.g. 1.8 V, 3.3 V) for the digital I/O bank on devices that support adjustable I/O voltage. |
 | `dmm.measure` | Take a high-accuracy averaged DC or AC voltage measurement on an analog input channel; returns mean, min, max, and RMS values. |
 | `i2c.configure` | Configure the I2C master engine on two DIO pins (SDA + SCL) with clock rate and optional software pull-ups — call before any i2c read/write. |
