@@ -113,7 +113,10 @@ The AD3 SPI protocol engine uses DigitalIn internally. Therefore `spi.configure`
 
 I2C, UART and CAN also receive through DigitalIn, so an async sniff and an active master affect each other:
 
-- UART and CAN sends are captured, but `uart.read` and `can.receive` return nothing after a sniff or logic capture. Call `uart.configure` or `can.configure` again first.
+- UART and CAN sends are captured, but `uart.read` and `can.receive` are refused until the sniff or recording is stopped.
+- Only one tool receives at a time. Logic captures, I2C and SPI transfers interrupt UART and CAN reception, which restarts at the next UART or CAN call. Bytes that arrive in between, or were not read before, are lost. For the same reason, don't receive on UART and CAN together.
+- I2C transfers briefly pull the UART and CAN TX pins low, which a connected device may see as a bad byte.
+- Several sends in quick succession can make a fast sniff lose samples: check `lost_samples`, and leave about 20 ms between sends.
 - `sniff.i2c_start` records nothing while the same device is the I2C master. Use it to watch another master.
 
 ### TOP_RAIL and RP2350B GPIO Voltage Tolerance

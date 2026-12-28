@@ -157,6 +157,7 @@ class FakeBackend(DwfBackend):
         self._dio_pin_values: dict[int, bool] = {}
         self._dio_voltage: float = 3.3
         self.pull_up_mask: int = 0
+        self.auto_triggered = False
         self.pull_down_mask: int = 0
         self.din_pull: str = "none"
         self.drive: tuple[int, float, int] | None = None
@@ -340,6 +341,12 @@ class FakeBackend(DwfBackend):
         if self._awg_started_channel is not None:
             return self._awg_started_channel
         return next(iter(self._awg_freq), 1)
+
+    def scope_auto_triggered(self) -> bool:
+        return self.auto_triggered
+
+    def logic_auto_triggered(self) -> bool:
+        return self.auto_triggered
 
     def scope_sample_rate_get(self) -> float:
         sr = self._scope_sample_rate

@@ -1,6 +1,7 @@
 """I2C active-master instrument. Wraps pydwf.ProtocolI2C via the DwfBackend seam."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from typing import Any, ClassVar
 
 from dwf_mcp.artifacts import ArtifactWriter
@@ -76,7 +77,7 @@ class I2C(Instrument):
         self._sda_pin: str | None = None
         self._scl_pin: str | None = None
         self._clock_hz: float = 0
-        self._pullups: bool = False
+        self._pulled_bits: list[int] = []  # pull-ups switched on by configure
 
     def configure(
         self,
@@ -91,6 +92,12 @@ class I2C(Instrument):
             raise ValueError("sda_pin and scl_pin must be different")
         self.device.validate_pin(sda_pin)
         self.device.validate_pin(scl_pin)
+        info = self.device.require_open()
+        if pullups and not info.dio_pull_supported:
+            raise ValueError(
+                f"pullups not supported on {self.device._device_name()}: "
+                "add pull-up resistors to the bus"
+            )
         sda_idx = _dio_index(sda_pin)
         scl_idx = _dio_index(scl_pin)
         self.device.gate_protocol("i2c.configure", sda_pin, scl_pin)
@@ -100,22 +107,40 @@ class I2C(Instrument):
         self._sda_pin = None
         self._scl_pin = None
         try:
-            self.device.backend.i2c_reset()
+            self._reset()
             self.device.backend.i2c_configure(
                 scl_pin_idx=scl_idx, sda_pin_idx=sda_idx,
                 rate_hz=clock_hz, stretch=stretch, timeout_s=timeout_s,
             )
+            if pullups:
+                assert self.device.inventory is not None  # guaranteed by validate_pin
+                for pin in (sda_pin, scl_pin):
+                    bit = self.device.inventory.subsystem_bit(pin, "digitalio")
+                    self._pulled_bits.append(bit)
+                    self.device.backend.dio_pull_set(bit_idx=bit, mode="up")
         except Exception:
-            self._undo_configure(self.device.backend.i2c_reset, prior)
+            self._undo_configure(self._reset, prior)
             raise
         self._configured = True
         self._stuck = False
         self._sda_pin = sda_pin
         self._scl_pin = scl_pin
         self._clock_hz = clock_hz
-        self._pullups = pullups
-        return {"configured": True, "sda_pin": sda_pin, "scl_pin": scl_pin,
-                "clock_hz": clock_hz, "pullups": pullups}
+        result = {"configured": True, "sda_pin": sda_pin, "scl_pin": scl_pin,
+                  "clock_hz": clock_hz, "pullups": pullups}
+        if pullups and info.dio_pull_bank_global:
+            result["note"] = "pull-ups are bank-global on this device; all dio pins are pulled up"
+        return result
+
+    def _reset(self) -> None:
+        with ExitStack() as steps:  # try both, even if one fails
+            steps.callback(self._pullups_off)
+            steps.callback(self.device.backend.i2c_reset)
+
+    def _pullups_off(self) -> None:
+        while self._pulled_bits:
+            self.device.backend.dio_pull_set(bit_idx=self._pulled_bits[-1], mode="none")
+            self._pulled_bits.pop()
 
     def write(self, address: int, data: list[int] | bytes) -> dict[str, Any]:
         self._require_configured()
@@ -162,7 +187,7 @@ class I2C(Instrument):
         if self._configured or self._stuck:
             # If the reset fails, allow no more transfers: they would drive the pins again.
             self._configured, self._stuck = False, True
-            self.device.backend.i2c_reset()
+            self._reset()
         self.device.allocator.release("i2c")
         self._stuck = False
         self._sda_pin = None

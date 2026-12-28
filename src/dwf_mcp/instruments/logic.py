@@ -106,6 +106,7 @@ class Logic(Instrument):
         self.device = device
         self.artifacts = artifacts
         self._config: dict[str, Any] | None = None
+        self._trigger_timeout_s: float | None = None  # None = no trigger set
         self._sessions: dict[str, RecordingSession] = {}
 
     def _mask(self, pins: list[str]) -> int:
@@ -153,6 +154,7 @@ class Logic(Instrument):
         pin_mask = self._mask(pins)
         self.device.allocator.claim("logic", ["digital_in"] + pins)
         self._config = None
+        self._trigger_timeout_s = None
         try:
             self.device.backend.logic_configure(
                 pin_mask=pin_mask,
@@ -208,6 +210,7 @@ class Logic(Instrument):
             position_s=position_s,
             timeout_s=timeout_s,
         )
+        self._trigger_timeout_s = None if source == "none" else timeout_s
         return {"trigger_set": True}
 
     def capture(
@@ -221,6 +224,7 @@ class Logic(Instrument):
         cfg = self._config
         self.device.backend.logic_arm()
         deadline_s = max(cfg["buffer_size"] / cfg["sample_rate_hz"] * 10 + 1.0, 2.0)
+        deadline_s += self._trigger_timeout_s or 0.0  # the trigger wait comes first
         import time
         deadline = time.monotonic() + deadline_s
         while time.monotonic() < deadline:
@@ -230,11 +234,13 @@ class Logic(Instrument):
         else:
             raise RuntimeError("logic capture did not complete before deadline")
 
+        triggered = {} if self._trigger_timeout_s is None else {
+            "triggered": not self.device.backend.logic_auto_triggered()}
         raw = self.device.backend.logic_read(count=cfg["buffer_size"])
         pin_indices = self._pin_bits(cfg["pins"])
         samples = raw[:, pin_indices].astype(np.uint8)
 
-        return self._write_artifact(
+        return triggered | self._write_artifact(
             samples=samples,
             pin_names=cfg["pins"],
             sample_rate_hz=cfg["sample_rate_hz"],

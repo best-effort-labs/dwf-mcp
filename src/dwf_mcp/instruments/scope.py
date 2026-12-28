@@ -224,16 +224,19 @@ class Scope(Instrument):
                 "scope.configure must be called before capture"
             )
         cfg = self._config
+        trigger = self._trigger if self._trigger and self._trigger["source"] != "none" else None
         self.device.backend.scope_arm()
         deadline = time.monotonic() + max(
             cfg["buffer_size"] / cfg["sample_rate_hz"] * 10 + 1.0, 2.0
-        )
+        ) + (trigger["timeout_s"] if trigger else 0.0)  # the trigger wait comes first
         while time.monotonic() < deadline:
             if self.device.backend.scope_status() == "Done":
                 break
             wait_for_hardware(0.002)  # yield the core instead of busy-waiting
         else:
             raise RuntimeError("scope capture did not complete before deadline")
+        triggered = {} if trigger is None else {
+            "triggered": not self.device.backend.scope_auto_triggered()}
 
         arrays: dict[str, np.ndarray[Any, Any]] = {}
         summary_per_ch: dict[str, dict[str, float]] = {}
@@ -263,6 +266,7 @@ class Scope(Instrument):
             "path": result.path,
             "sidecar_path": result.sidecar_path,
             "summary": summary_per_ch,
+            **triggered,
         }
 
     # --- Record-mode ---

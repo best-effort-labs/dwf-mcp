@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -95,9 +96,50 @@ def test_release_clears_pins(i2c: I2C) -> None:
     assert i2c.device.allocator.claimed_pins() == {}
 
 
-def test_pullups_kept_for_sidecar(i2c: I2C) -> None:
-    i2c.configure(sda_pin="dio0", scl_pin="dio1", clock_hz=100_000, pullups=True)
-    assert i2c._pullups is True  # type: ignore[attr-defined]
+def test_pullups_switch_on_and_off_again(i2c: I2C) -> None:
+    backend = i2c.device.backend
+    pins = {"sda_pin": "dio0", "scl_pin": "dio1", "clock_hz": 100_000}
+    i2c.device._info = replace(i2c.device._info, dio_pull_supported=True)
+    i2c.configure(**pins, pullups=True)
+    assert backend.pull_up_mask == 0b11
+    i2c.configure(**pins)
+    assert backend.pull_up_mask == 0
+    i2c.configure(**pins, pullups=True)
+    i2c.release()
+    assert backend.pull_up_mask == 0
+
+
+def test_failed_pullup_setup_is_undone(i2c: I2C, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend, allocator = i2c.device.backend, i2c.device.allocator
+    pull_set, broken = backend.dio_pull_set, {"up"}
+
+    def flaky(bit_idx: int, mode: str) -> None:
+        if mode in broken and bit_idx == 1:
+            raise RuntimeError("SDK call failed")
+        pull_set(bit_idx=bit_idx, mode=mode)
+
+    monkeypatch.setattr(backend, "dio_pull_set", flaky)
+    i2c.device._info = replace(i2c.device._info, dio_pull_supported=True)
+    config = {"sda_pin": "dio0", "scl_pin": "dio1", "clock_hz": 100_000, "pullups": True}
+    with pytest.raises(RuntimeError):
+        i2c.configure(**config)
+    assert (backend.pull_up_mask, allocator.claimed_pins()) == (0, {})
+
+    broken.clear()
+    i2c.configure(**config)
+    broken.add("none")
+    with pytest.raises(RuntimeError):
+        i2c.release()
+    assert "dio1" in allocator.claimed_pins()  # still pulled up, so still in use
+    broken.clear()
+    i2c.release()
+    assert (backend.pull_up_mask, allocator.claimed_pins()) == (0, {})
+
+
+def test_pullups_refused_where_the_device_has_none(i2c: I2C) -> None:
+    with pytest.raises(ValueError, match="pull-up resistors"):
+        i2c.configure(sda_pin="dio0", scl_pin="dio1", clock_hz=100_000, pullups=True)
+    assert i2c.device.allocator.claimed_pins() == {}
 
 
 def test_engine_conflict_blocks_second_instrument(i2c: I2C) -> None:

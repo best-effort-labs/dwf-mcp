@@ -34,7 +34,7 @@ tools: [waveforms.open, scope.configure, scope.set_trigger, scope.capture, awg.c
 **Interpretation:**
 
 - The NPZ contains one array per channel (`ch1`, `ch2`); there is no separate time axis — derive it from `sample_rate_hz` (carried in the summary/sidecar) and the sample index. The sidecar carries the full configuration.
-- Triggered captures (`source: "detector_analog_in"`) position the trigger event per `position_s` (default 0 s). A trigger that does not fire within `timeout_s` returns a free-run capture (the timeout is the auto-fallback).
+- Triggered captures (`source: "detector_analog_in"`) position the trigger event per `position_s` (default 0 s). If the trigger does not fire within `timeout_s`, the capture starts anyway and returns `triggered: false`. With `timeout_s: 0` it fails after about 2 s instead. The AD3 waits at most 21 s.
 - With `source: "none"` the capture is immediate free-run with no trigger alignment.
 
 **Gotchas:**
@@ -238,7 +238,7 @@ tools: [waveforms.open, waveforms.list_pins, logic.configure, logic.set_trigger,
 **Tools + sequence:**
 
 1. `logic.configure` — `pins` list, `sample_rate_hz`, `buffer_size`.
-2. `logic.set_trigger` — `source` (`"none"`, `"detector_digital_in"`, `"external1"`, or `"external2"`), `pin` (the trigger pin), `condition` (`"Rising"`, `"Falling"`, or `"Either"`), optional `level`, `position_s` (default 0 s), `timeout_s`. Setting `source: "none"` is a free-run capture.
+2. `logic.set_trigger` — `source` (`"none"`, `"detector_digital_in"`, `"external1"`, or `"external2"`), `pin` (the trigger pin), `condition` (`"Rising"`, `"Falling"`, or `"Either"`), optional `level`, `position_s` (default 0 s), `timeout_s` (default 1 s, at most 53 s on the AD3: then the capture starts anyway and returns `triggered: false`; 0 fails after about 2 s instead). Setting `source: "none"` is a free-run capture.
 3. `logic.capture` — fires the capture and returns an NPZ artifact + summary.
 
 Then optionally:
