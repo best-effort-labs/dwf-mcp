@@ -102,7 +102,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "dio.set_pull": (
         "Configure the pull resistor mode (up / down / none / keeper) for a DIO pin; "
-        "on bank-global devices (ADP2230) this applies to the whole bank."
+        "on bank-global devices (AD3, ADP2230) this applies to the whole bank. "
+        "DIO pulls switch off on close or idle timeout."
     ),
     "dio.set_voltage": (
         "Set the DIO logic voltage level (e.g. 1.8 V, 3.3 V) for the digital I/O bank "

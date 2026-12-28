@@ -166,7 +166,7 @@ For input:
 2. `dio.read` — returns the current logic level without changing the direction. You can also read a driven pin directly. Switching to input releases its driver and claim. While a pin is driven, `logic.capture` and `logic.record_start` cannot claim it; use `dio.read`, or jumper it to a free pin and capture that.
 
 For pull resistors:
-- `dio.set_pull` — set `pin` and `mode` (`"up"`, `"down"`, `"none"`, `"keeper"`). **ADP2230 bank-global pull caveat:** on the ADP2230, this applies to all 16 pins in the bank (see bench reference).
+- `dio.set_pull` — set `pin` and `mode` (`"up"`, `"down"`, `"none"`, `"keeper"`). **Bank-global pull caveat:** on the AD3 and ADP2230, this applies to all 16 pins in the bank (see bench reference).
 
 For adjustable I/O voltage (devices that support it):
 - `dio.set_voltage` — set the DIO logic voltage level (e.g. `1.8` or `3.3`).

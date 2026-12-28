@@ -151,3 +151,99 @@ def test_bank_global_keeper_and_none(bank_global_dio: DIO) -> None:
     assert be.pull_up_mask == 0xFFFF and be.pull_down_mask == 0xFFFF
     bank_global_dio.set_pull("dio0", "none")
     assert be.pull_up_mask == 0 and be.pull_down_mask == 0
+
+
+# --- pulls survive a close, and the SDK skips a write that matches what it assumes ---
+
+class PullIO:
+    """Like libdwf on the AD3: a new session assumes no pull and skips unchanged writes."""
+
+    def __init__(self, on_device: tuple[int, int]) -> None:
+        self.assumed = (0, 0)
+        self.on_device = on_device
+
+    def pullGet(self) -> tuple[int, int]:
+        return self.assumed
+
+    def pullSet(self, up: int, down: int) -> None:
+        if (up, down) != self.assumed:
+            self.assumed = self.on_device = (up, down)
+
+
+@pytest.mark.parametrize("bank_global", [True, False])
+@pytest.mark.parametrize("left_on", [(0xFFFF, 0), (0, 0xFFFF), (0xFFFF, 0xFFFF)])
+def test_none_clears_a_pull_left_by_an_earlier_session(
+    bank_global: bool, left_on: tuple[int, int]
+) -> None:
+    from types import SimpleNamespace
+
+    from dwf_mcp.backends.pydwf_backend import PydwfBackend
+    io = PullIO(left_on)
+    backend = PydwfBackend()
+    backend._device = SimpleNamespace(digitalIO=io)
+    backend._info = SimpleNamespace(  # type: ignore[assignment]
+        dio_pull_bank_global=bank_global, dio_count=16)
+    backend.dio_pull_set(bit_idx=0, mode="none")
+    assert io.on_device == (0, 0)
+
+
+def test_a_second_none_does_not_pulse_the_pins() -> None:
+    from types import SimpleNamespace
+
+    from dwf_mcp.backends.pydwf_backend import PydwfBackend
+    writes: list[tuple[int, int]] = []
+    backend = PydwfBackend()
+    backend._device = SimpleNamespace(digitalIO=SimpleNamespace(
+        pullGet=lambda: (0, 0), pullSet=lambda up, down: writes.append((up, down))))
+    backend.dio_pull_set(bit_idx=0, mode="up")
+    backend.dio_pull_set(bit_idx=0, mode="none")
+    backend.dio_pull_set(bit_idx=0, mode="none")
+    assert writes == [(1, 0), (0, 0), (0, 0)]
+
+
+def test_release_switches_pulls_off(dd_dio: DIO, bank_global_dio: DIO) -> None:
+    for dio, pins in ((dd_dio, ("dio24", "dio25")), (bank_global_dio, ("dio0", "dio1"))):
+        for pin in pins:
+            dio.set_pull(pin, "keeper")
+        assert dio.is_driving()
+        dio.release()
+        be: FakeBackend = dio.device.backend  # type: ignore[assignment]
+        assert (be.pull_up_mask, be.pull_down_mask) == (0, 0)
+        assert not dio.is_driving()
+
+
+def test_none_on_any_pin_ends_a_bank_wide_pull(bank_global_dio: DIO) -> None:
+    bank_global_dio.set_pull("dio0", "up")
+    bank_global_dio.set_pull("dio1", "none")
+    assert not bank_global_dio.is_driving()
+
+
+def test_failed_switch_off_is_reported_and_retried(
+    dd_dio: DIO, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dd_dio.set_pull("dio24", "up")
+    be: FakeBackend = dd_dio.device.backend  # type: ignore[assignment]
+    with monkeypatch.context() as m:
+        m.setattr(be, "dio_pull_set", lambda **_: (_ for _ in ()).throw(RuntimeError("usb")))
+        with pytest.raises(RuntimeError):
+            dd_dio.release()
+    assert dd_dio.is_driving()
+    dd_dio.release()
+    assert be.pull_up_mask == 0 and not dd_dio.is_driving()
+
+
+def test_a_none_that_fails_is_retried_on_release(
+    dd_dio: DIO, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    be: FakeBackend = dd_dio.device.backend  # type: ignore[assignment]
+
+    def fail_halfway(**_: object) -> None:
+        be.pull_up_mask = 1
+        raise RuntimeError("usb")
+
+    with monkeypatch.context() as m:
+        m.setattr(be, "dio_pull_set", fail_halfway)
+        with pytest.raises(RuntimeError):
+            dd_dio.set_pull("dio24", "none")
+    dd_dio.release()
+    assert be.pull_up_mask == 0

@@ -82,6 +82,7 @@ class PydwfBackend(DwfBackend):
         # DigitalIn has one user at a time: "logic", "recording", or the "uart" or "can"
         # receiver. Any other user (I2C, SPI, sniffers) leaves it as None.
         self._input_user: str | None = None
+        self._pulls_written = 0  # DIO bits whose pull this session has set
         self._logic_config: tuple[int, float, int] = (0, 0.0, 0)
         self._logic_trigger: tuple[Any, ...] | None = None
         self._uart_receives = False
@@ -265,6 +266,7 @@ class PydwfBackend(DwfBackend):
         self._protocol_pins.clear()
         self._drive_idle.clear()
         self._input_user = None
+        self._pulls_written = 0
 
     @property
     def is_open(self) -> bool:
@@ -720,7 +722,7 @@ class PydwfBackend(DwfBackend):
             full = (1 << self._info.dio_count) - 1
             up = full if mode in ("up", "keeper") else 0
             down = full if mode in ("down", "keeper") else 0
-            dio.pullSet(up, down)
+            self._pull_write(up, down, full)
             return
         up, down = dio.pullGet()           # per-pin RMW; preserve other bits (e.g. DD bit 16)
         m = 1 << bit_idx
@@ -735,7 +737,16 @@ class PydwfBackend(DwfBackend):
             # convention; verified on ADP2230: holds last driven level when released).
             up |= m
             down |= m
+        self._pull_write(up, down, m)
+
+    def _pull_write(self, up: int, down: int, bits: int) -> None:
+        """A pull survives close, but after reopening the SDK assumes there is none and
+        skips a write that matches. Change it first, so the first "none" reaches the device."""
+        dio = self._digital_io
+        if not (up | down) & bits and not self._pulls_written & bits:
+            dio.pullSet(up | bits, down)
         dio.pullSet(up, down)
+        self._pulls_written |= bits
 
     def din_pull_set(self, mode: str) -> None:
         if self._device is None:

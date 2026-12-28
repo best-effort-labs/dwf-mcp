@@ -76,6 +76,7 @@ class DIO(Instrument):
         self.artifacts = artifacts
         self._directions: dict[str, str] = {}  # default "in" if not set
         self._drivers: dict[str, int] = {}
+        self._pulled: set[int] = set()  # DIO bits with a pull to switch off on release
 
     def _restore_claims(self) -> None:
         if self._drivers:
@@ -171,7 +172,12 @@ class DIO(Instrument):
                     "note": "DIN pull is bank-global; affects all din pins"}
         assert self.device.inventory is not None  # guaranteed by validate_pin
         bit = self.device.inventory.subsystem_bit(pin, "digitalio")
+        self._pulled.add(bit)  # first, even for "none": a failed call may leave it on
         self.device.backend.dio_pull_set(bit_idx=bit, mode=mode)
+        if mode == "none":
+            if info.dio_pull_bank_global:
+                self._pulled.clear()
+            self._pulled.discard(bit)
         if info.dio_pull_bank_global:
             return {"pin": pin, "mode": mode, "scope": "bank",
                     "note": "pull is bank-global on this device; affects all dio pins"}
@@ -192,12 +198,15 @@ class DIO(Instrument):
         return {"bank": bank, "milliamps": milliamps, "slew": slew}
 
     def is_driving(self) -> bool:
-        return bool(self._drivers)
+        return bool(self._drivers or self._pulled)
 
     def release(self) -> None:
         with contextlib.ExitStack() as stops:
             for bit in self._drivers.values():
                 stops.callback(self._release_driver, bit)
+            for bit in self._pulled:
+                stops.callback(self.device.backend.dio_pull_set, bit_idx=bit, mode="none")
         self._drivers.clear()
+        self._pulled.clear()
         self.device.allocator.release("dio")
         self._directions.clear()

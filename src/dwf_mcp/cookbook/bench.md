@@ -103,9 +103,11 @@ In practice: configure the AWG and let it settle, then capture. The sweep instru
 
 Jumperless-routed analog signals pass through the breadboard's routing fabric. The AD3 scope inputs have non-negligible input capacitance, and the Jumperless routing adds resistance. The resulting RC time constant produces a ~125 ms settling tail on step changes. Use ≥ 0.5 s between signal routing changes and the next scope capture when measuring through the Jumperless.
 
-### ADP2230 Bank-Global DIO Pull
+### AD3 and ADP2230 Bank-Global DIO Pull
 
-On the ADP2230, `dio.set_pull` applies to the **entire DIO bank**, not the individual pin. The SDK expands a single-pin pull configuration to all 16 pins in the bank (0xFFFF). If you need only one pin to have a pull, set all other pins explicitly with `dio.set_pull` calls, or note the bank-wide change in your procedure.
+On the AD3 and ADP2230, `dio.set_pull` applies to the **entire DIO bank**, not the individual pin. The SDK expands a single-pin pull configuration to all 16 pins in the bank (0xFFFF). If only one pin should have a pull, use an external resistor. Releasing I2C that was configured with `pullups: true` switches off the whole bank's pull, including one set with `dio.set_pull`.
+
+DIO pulls switch off on `waveforms.close` and after the idle timeout. If the server was killed, a pull can stay on: `dio.set_pull` with `mode: none` clears it.
 
 ### Protocol Masters / DigitalIn Coexistence
 
