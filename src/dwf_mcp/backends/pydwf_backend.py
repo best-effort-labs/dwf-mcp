@@ -18,6 +18,7 @@ import logging
 import os
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -31,6 +32,7 @@ from pydwf import (
     DwfState,
     DwfTriggerSlope,
     DwfTriggerSource,
+    PyDwfError,
 )
 
 from dwf_mcp.allocator import PinAllocationError
@@ -57,7 +59,6 @@ class PydwfBackend(DwfBackend):
     """Backend backed by pydwf / libdwf. Requires pydwf installed (a hard dep)."""
 
     def __init__(self) -> None:
-        self._dwf = DwfLibrary()
         self._device: Any | None = None
         self._info: DeviceInfo | None = None
         # Patterns and protocols share one DigitalOut engine (see _digital_out).
@@ -86,6 +87,18 @@ class PydwfBackend(DwfBackend):
         self._logic_config: tuple[int, float, int] = (0, 0.0, 0)
         self._logic_trigger: tuple[Any, ...] | None = None
         self._uart_receives = False
+
+    @cached_property
+    def _dwf(self) -> Any:
+        """Loaded on first use, so the server starts and can explain a missing library."""
+        try:
+            return DwfLibrary()
+        except PyDwfError as exc:
+            raise DwfBackendError(
+                "Digilent's WaveForms library (libdwf) could not be loaded. Install WaveForms: "
+                "https://github.com/best-effort-labs/dwf-mcp#install "
+                f"(cause: {exc.__cause__ or exc})"
+            ) from exc
 
     def _query_configs(self, device_index: int) -> list[DeviceConfig]:
         ee = self._dwf.deviceEnum
@@ -143,7 +156,10 @@ class PydwfBackend(DwfBackend):
                 target_index = i
                 break
         if target_index is None:
-            raise DwfBackendError(f"no Digilent device matches serial {serial!r}")
+            raise DwfBackendError(
+                "no Digilent device found: check its USB connection" if serial is None
+                else f"no Digilent device matches serial {serial!r}"
+            )
         # Pick a hardware configuration. On the AD1/AD2 (shared IOs) configs trade
         # off buffer allocation; the SDK default has a small DigitalIn buffer. The
         # caller's strategy ("max_digital_in" etc.) resolves to a config index via

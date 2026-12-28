@@ -325,7 +325,10 @@ class DwfMcpApp:
             if isinstance(exc, DwfDeviceLost):
                 self._reset_after_device_lost()
             return self._error_payload(exc)
-        except Exception:
+        except Exception as exc:
+            if name == "waveforms.open":  # it never opened, so it can't have been lost
+                log.exception("waveforms.open failed")
+                return self._error_payload(exc)
             # A handler raised something unexpected. If the device vanished
             # mid-call, surface it as a clean DwfDeviceLost and reset; otherwise
             # it's a genuine error — re-raise it unchanged (no false teardown).

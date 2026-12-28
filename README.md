@@ -46,7 +46,7 @@ Then add the server to your MCP client. `uvx` fetches and runs it, so there is n
 **Claude Code**
 
 ```bash
-claude mcp add dwf -- uvx --from git+https://github.com/best-effort-labs/dwf-mcp dwf-mcp
+claude mcp add dwf -- uvx dwf-mcp
 ```
 
 **Claude Desktop** (`claude_desktop_config.json`) and **Cursor** (`~/.cursor/mcp.json`)
@@ -58,13 +58,14 @@ Quit Claude Desktop before editing its config, or your change may not be kept. S
   "mcpServers": {
     "dwf": {
       "command": "/Users/you/.local/bin/uvx",
-      "args": ["--from", "git+https://github.com/best-effort-labs/dwf-mcp", "dwf-mcp"],
+      "args": ["dwf-mcp"],
       "env": {"DWF_WORKSPACE": "/absolute/path/for/captures"}
     }
   }
 }
 ```
 
+- `uvx` keeps using the version it first downloaded. To update, run `uvx --refresh dwf-mcp` once, press Ctrl-C when it has started, then restart your client. See the [changelog](https://github.com/best-effort-labs/dwf-mcp/blob/main/CHANGELOG.md).
 - The server exposes 76 tools. If your client warns about too many, turn off the groups you don't need.
 - To browse the tools without hardware, add `"DWF_BACKEND": "fake"` to `env`. It is a test double, so its readings are not meaningful.
 
