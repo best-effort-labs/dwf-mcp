@@ -16,8 +16,8 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from typing import Any
 
 import numpy as np
@@ -33,6 +33,7 @@ from pydwf import (
     DwfTriggerSource,
 )
 
+from dwf_mcp.allocator import PinAllocationError
 from dwf_mcp.backend import DeviceInfo, DwfBackend, DwfBackendError
 from dwf_mcp.devices.configs import DeviceConfig, resolve_config_index
 from dwf_mcp.worker import wait_for_hardware
@@ -64,6 +65,7 @@ class PydwfBackend(DwfBackend):
         self._patterns_on: set[int] = set()
         self._patterns_stuck: set[int] = set()  # would not disable, so the engine stays off
         self._protocol_pins: dict[str, set[int]] = {}  # pins each protocol may drive
+        self._drive_idle: dict[str, Callable[[], None]] = {}  # hold the UART or CAN TX pin high
         # Set up, but not driven before the first transfer: the I2C sniffer never drives.
         self._i2c_pins: tuple[int, ...] = ()
         # SPI chip-select state, set by spi_configure (None = no CS pin).
@@ -77,6 +79,12 @@ class PydwfBackend(DwfBackend):
         # Achieved logic sample rate (Hz), set by every logic configure; used by the
         # trigger path to convert a position in seconds to a sample count.
         self._logic_sample_rate_hz: float = 0.0
+        # DigitalIn has one user at a time: "logic", "recording", or the "uart" or "can"
+        # receiver. Any other user (I2C, SPI, sniffers) leaves it as None.
+        self._input_user: str | None = None
+        self._logic_config: tuple[int, float, int] = (0, 0.0, 0)
+        self._logic_trigger: tuple[Any, ...] | None = None
+        self._uart_receives = False
 
     def _query_configs(self, device_index: int) -> list[DeviceConfig]:
         ee = self._dwf.deviceEnum
@@ -255,6 +263,8 @@ class PydwfBackend(DwfBackend):
         self._patterns_on.clear()
         self._patterns_stuck.clear()
         self._protocol_pins.clear()
+        self._drive_idle.clear()
+        self._input_user = None
 
     @property
     def is_open(self) -> bool:
@@ -295,6 +305,7 @@ class PydwfBackend(DwfBackend):
         if mode != "Single":
             raise ValueError(f"only Single mode supported in v1, got {mode!r}")
         ain.acquisitionModeSet(DwfAcquisitionMode.Single)
+        ain.triggerSourceSet(DwfTriggerSource.None_)  # drop the previous capture's trigger
 
     def scope_set_trigger(
         self,
@@ -340,6 +351,9 @@ class PydwfBackend(DwfBackend):
 
     def scope_sample_rate_get(self) -> float:
         return float(self._analog_in.frequencyGet())
+
+    def scope_auto_triggered(self) -> bool:
+        return bool(self._analog_in.statusAutoTriggered())
 
     # Scope record-mode (AnalogIn streaming) — added in stage 3b.
 
@@ -461,26 +475,37 @@ class PydwfBackend(DwfBackend):
     def i2c_reset(self) -> None:
         self._protocol_reset("i2c", self._i2c)
 
-    def i2c_write(self, address: int, data: bytes) -> int:
+    @contextmanager
+    def _i2c_transfer(self) -> Iterator[Any]:
         self._protocol_drives("i2c", *self._i2c_pins)
-        # pydwf FDwfDigitalI2cWrite expects an 8-bit address (7-bit addr << 1).
-        return int(self._i2c.write(address << 1, list(data)))
+        self._input_used()
+        with ExitStack() as after:
+            # I2C stops driving the other TX pins. Low would look like data to a device.
+            for drive_idle in self._drive_idle.values():
+                after.callback(drive_idle)
+            yield self._i2c
+
+    def i2c_write(self, address: int, data: bytes) -> int:
+        with self._i2c_transfer() as i2c:
+            # pydwf FDwfDigitalI2cWrite expects an 8-bit address (7-bit addr << 1).
+            return int(i2c.write(address << 1, list(data)))
 
     def i2c_read(self, address: int, length: int) -> tuple[bytes, int]:
-        self._protocol_drives("i2c", *self._i2c_pins)
         # Returns Tuple[int, List[int]]: (nak, data).
-        nak, rx = self._i2c.read(address << 1, length)
+        with self._i2c_transfer() as i2c:
+            nak, rx = i2c.read(address << 1, length)
         return bytes(rx), int(nak)
 
     def i2c_write_read(
         self, address: int, write_data: bytes, read_length: int
     ) -> tuple[bytes, int]:
-        self._protocol_drives("i2c", *self._i2c_pins)
         # Returns Tuple[int, List[int]]: (nak, data).
-        nak, rx = self._i2c.writeRead(address << 1, list(write_data), read_length)
+        with self._i2c_transfer() as i2c:
+            nak, rx = i2c.writeRead(address << 1, list(write_data), read_length)
         return bytes(rx), int(nak)
 
     def i2c_spy_start(self) -> None:
+        self._input_used()
         self._i2c.spyStart()
 
     def i2c_spy_status(self, max_data_size: int) -> tuple[int, int, list[int], int]:
@@ -635,6 +660,7 @@ class PydwfBackend(DwfBackend):
     def _protocol_reset(self, name: str, engine: Any) -> None:
         """Reset a protocol engine and switch off the pins it drove. Try every step, and
         keep the pins listed until all succeed, so the next reset tries them again."""
+        self._drive_idle.pop(name, None)
         pins = self._protocol_pins.get(name, set())
         failures: list[Exception] = []
         try:
@@ -743,7 +769,41 @@ class PydwfBackend(DwfBackend):
             raise DwfBackendError("device not open")
         return self._device.digitalIn
 
+    def _input_used(self) -> None:
+        """Something else takes DigitalIn, so its previous user must set it up again."""
+        if self._input_user != "recording":
+            self._input_user = None
+
+    def _start_receiver(self, name: str, engine: Any) -> None:
+        """Start UART or CAN reception, unless it is running or a recording is."""
+        if self._input_user not in (name, "recording"):
+            self._input_user = None
+            engine.rx(0)  # a zero-size read starts reception
+            self._input_user = name
+            wait_for_hardware(0.010)
+
+    def _check_can_read(self, tool: str) -> None:
+        if self._input_user == "recording":  # a read would return made-up data
+            raise PinAllocationError(
+                f"{tool} can't run during a logic recording or background sniff: "
+                "they share one input engine. Stop the recording first."
+            )
+
     def logic_configure(
+        self, pin_mask: int, sample_rate_hz: float, buffer_size: int
+    ) -> None:
+        self._logic_config = (pin_mask, sample_rate_hz, buffer_size)
+        self._logic_trigger = None
+        self._apply_logic_setup()
+
+    def _apply_logic_setup(self) -> None:
+        self._input_used()
+        self._apply_logic_config(*self._logic_config)
+        if self._logic_trigger is not None:
+            self._apply_logic_trigger(*self._logic_trigger)
+        self._input_user = "logic"
+
+    def _apply_logic_config(
         self, pin_mask: int, sample_rate_hz: float, buffer_size: int
     ) -> None:
         from pydwf import DwfAcquisitionMode
@@ -766,6 +826,18 @@ class PydwfBackend(DwfBackend):
         self, source: str, pin_idx: int | None, level: float | None,
         condition: str | None, position_s: float | None, timeout_s: float | None,
     ) -> None:
+        previous = self._logic_trigger
+        self._logic_trigger = (source, pin_idx, condition, position_s, timeout_s)
+        try:
+            self._apply_logic_setup()
+        except Exception:
+            self._logic_trigger = previous
+            raise
+
+    def _apply_logic_trigger(
+        self, source: str, pin_idx: int | None, condition: str | None,
+        position_s: float | None, timeout_s: float | None,
+    ) -> None:
         from pydwf import DwfTriggerSource
 
         from ..logic_trigger import digital_trigger_masks, position_samples
@@ -787,7 +859,12 @@ class PydwfBackend(DwfBackend):
         if timeout_s is not None:
             din.triggerAutoTimeoutSet(timeout_s)
 
+    def logic_auto_triggered(self) -> bool:
+        return bool(self._digital_in.statusAutoTriggered())
+
     def logic_arm(self) -> None:
+        if self._input_user != "logic":
+            self._apply_logic_setup()
         self._digital_in.configure(False, True)
 
     def logic_status(self) -> str:
@@ -817,6 +894,7 @@ class PydwfBackend(DwfBackend):
         self, pin_mask: int, sample_rate_hz: float, duration_s: float
     ) -> None:
         from pydwf import DwfAcquisitionMode
+        self._input_used()
         din = self._digital_in
         din.reset()  # an I2C transfer leaves a trigger that never fires
         clock = float(din.internalClockInfo())
@@ -838,6 +916,7 @@ class PydwfBackend(DwfBackend):
             time.monotonic() + self._logic_record_duration_s
         )
         self._digital_in.configure(False, True)
+        self._input_user = "recording"
 
     def logic_record_status(self) -> tuple[int, int, int]:
         import time
@@ -866,6 +945,7 @@ class PydwfBackend(DwfBackend):
         return result
 
     def logic_record_stop(self) -> None:
+        self._input_user = None
         self._digital_in.configure(False, False)
 
     # --- DMM (AnalogIn measurement) -------------------------------------------
@@ -949,6 +1029,7 @@ class PydwfBackend(DwfBackend):
         """Assert CS (active level) on entry and return it to idle on exit — even
         if the wrapped transfer raises — when assert_cs is set and a CS pin is
         configured. A no-op otherwise."""
+        self._input_used()
         active = assert_cs and self._spi_cs_idx is not None
         if active:
             self._spi.select(self._spi_cs_idx, self._spi_cs_assert_level)
@@ -987,6 +1068,9 @@ class PydwfBackend(DwfBackend):
         return self._device.protocol.uart
 
     def uart_reset(self) -> None:
+        self._uart_receives = False
+        if self._input_user == "uart":
+            self._input_user = None
         self._protocol_reset("uart", self._uart)
 
     def uart_configure(
@@ -1004,18 +1088,21 @@ class PydwfBackend(DwfBackend):
         if tx_idx is not None:
             uart.txSet(tx_idx)
             uart.tx(b"")   # force TX pin to UART idle (HIGH) before enabling RX
+            self._drive_idle["uart"] = lambda: uart.tx(b"")
         if rx_idx is not None:
             uart.rxSet(rx_idx)
-        uart.rx(0)   # initialize receiver
-        uart.rx(1)   # activate DMA buffer; first non-zero call is always a loss
-        import time as _time
-        _time.sleep(0.010)   # WaveForms firmware needs ~10ms after rx(1) to start buffering
+            self._uart_receives = True
+            self._start_receiver("uart", uart)
 
     def uart_write(self, data: bytes) -> None:
+        if self._uart_receives:
+            self._start_receiver("uart", self._uart)  # before the reply can arrive
         self._uart.tx(data)
 
     def uart_read(self, length: int, timeout_s: float) -> tuple[bytes, bool]:
         import time
+        self._check_can_read("uart.read")
+        self._start_receiver("uart", self._uart)
         deadline = time.monotonic() + timeout_s
         buf = b""
         parity_err = False
@@ -1041,6 +1128,7 @@ class PydwfBackend(DwfBackend):
     ) -> list[tuple[float, bytes, bool]]:
         import time
         uart = self._uart
+        self._input_used()
         uart.reset()
         uart.rateSet(baud)
         uart.bitsSet(data_bits)
@@ -1077,6 +1165,8 @@ class PydwfBackend(DwfBackend):
         return self._device.protocol.can
 
     def can_reset(self) -> None:
+        if self._input_user == "can":
+            self._input_user = None
         self._protocol_reset("can", self._can)
 
     def can_configure(self, tx_idx: int, rx_idx: int, bit_rate: int) -> None:
@@ -1087,16 +1177,20 @@ class PydwfBackend(DwfBackend):
         can.rateSet(bit_rate)
         can.txSet(tx_idx)
         can.tx(-1, False, False, b"")  # ID -1 sends nothing, only drives the idle level
-        _time.sleep(0.010)   # let TX settle to CAN idle before enabling RX
+        self._drive_idle["can"] = lambda: can.tx(-1, False, False, b"")
+        if self._input_user != "recording":  # which would lose samples meanwhile
+            _time.sleep(0.010)   # let TX settle to CAN idle before enabling RX
         can.rxSet(rx_idx)
-        can.rx(0)            # a zero-size read starts reception
-        _time.sleep(0.010)
+        self._start_receiver("can", can)
 
     def can_send(self, id: int, data: bytes, extended: bool) -> None:
+        self._start_receiver("can", self._can)  # before the reply can arrive
         self._can.tx(id, bool(extended), False, data)
 
     def can_receive(self, timeout_s: float) -> tuple[int | None, bytes, bool, int]:
         import time
+        self._check_can_read("can.receive")
+        self._start_receiver("can", self._can)
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             frame_id, ext, remote, data, status = self._can.rx()
@@ -1114,6 +1208,7 @@ class PydwfBackend(DwfBackend):
     ) -> list[tuple[float, int, bytes, bool, int]]:
         import time
         can = self._can
+        self._input_used()
         can.reset()
         can.rateSet(bitrate)
         can.rxSet(rx_pin_idx)

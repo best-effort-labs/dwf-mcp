@@ -87,6 +87,10 @@ class DwfBackend(ABC):
     def scope_sample_rate_get(self) -> float:
         raise NotImplementedError
 
+    def scope_auto_triggered(self) -> bool:
+        """True if the last capture started by timeout, without a trigger."""
+        raise NotImplementedError
+
     # Scope record-mode (AnalogIn streaming) — added in stage 3b.
     def scope_record_configure(
         self,
@@ -214,6 +218,10 @@ class DwfBackend(ABC):
         self, source: str, pin_idx: int | None, level: float | None,
         condition: str | None, position_s: float | None, timeout_s: float | None,
     ) -> None:
+        raise NotImplementedError
+
+    def logic_auto_triggered(self) -> bool:
+        """True if the last capture started by timeout, without a trigger."""
         raise NotImplementedError
 
     def logic_arm(self) -> None:

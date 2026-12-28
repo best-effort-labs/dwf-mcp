@@ -234,7 +234,8 @@ Patterns, UART TX, SPI, I2C and CAN share one DigitalOut engine. Measured on an 
 `uart.configure`), because it claims the pins in observe mode rather than exclusively.
 The hardware is less separate than the claims: protocol receivers use DigitalIn too, so
 every logic configure resets it first (an I2C transfer leaves a trigger that never
-fires), and `uart.read`/`can.receive` need a new configure afterwards. Claims for the same instrument key are *replaced* (not
+fires), and the backend tracks who used it last (`_input_user`): the next UART or CAN call
+restarts its receiver, and the next logic capture applies its setup again. Claims for the same instrument key are *replaced* (not
 stacked), which is why instruments that own a singular engine (e.g. `logic`
 record) carry their own "already running" guard.
 

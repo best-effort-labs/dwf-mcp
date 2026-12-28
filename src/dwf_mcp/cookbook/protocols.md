@@ -20,7 +20,7 @@ tools: [waveforms.open, waveforms.list_pins, i2c.configure, i2c.scan, i2c.write,
 - `SDAPIN` (configurable DIO, e.g. `"dio0"`) → SDA line (with pull-up to VCC).
 - `SCLPIN` (configurable DIO, e.g. `"dio1"`) → SCL line (with pull-up to VCC).
 - `GND` → bus GND.
-- Pull-ups: the `i2c.configure` `pullups` parameter can enable the AD3's built-in software pull-ups (~4.7 kΩ). For higher bus speeds or long traces, use external pull-ups and disable the internal ones.
+- Pull-ups: `i2c.configure` with `pullups: true` switches on the device's built-in pull-ups (very roughly 5–10 kΩ on the AD3) until I2C is released or reconfigured. On the AD3 and ADP2230 they pull up every DIO pin. For 400 kHz or long wires, use external resistors (about 4.7 kΩ). Devices without pull-ups refuse the option.
 
 **Jumperless V5 stimulus (RP2350B):** use hardware `machine.I2C(0, scl=Pin(21), sda=Pin(20), freq=10000)` — SoftI2C hangs. TOP_RAIL must be 3.3 V; GP20/GP21 are not 5V tolerant.
 
@@ -228,7 +228,7 @@ tools: [waveforms.open, waveforms.list_pins, sniff.uart, sniff.uart_start, sniff
 
 **Interpretation:** The Parquet output has columns for byte value, timestamp, and any framing errors (parity error, stop-bit error). A run of framing errors at a consistent pattern usually means a baud rate mismatch.
 
-**Gotchas:** The blocking `sniff.uart` and the async `sniff.uart_start` both observe on the RX pin; `sniff.uart_start` also captures this device's own UART sends. `uart.read` returns nothing after a sniff: call `uart.configure` again first.
+**Gotchas:** The blocking `sniff.uart` and the async `sniff.uart_start` both observe on the RX pin; `sniff.uart_start` also captures this device's own UART sends. `uart.read` is refused until the sniff is stopped, and bytes that arrived meanwhile are only in the sniff.
 
 ---
 id: protocols:can-master
@@ -297,5 +297,5 @@ tools: [waveforms.open, waveforms.list_pins, sniff.can, sniff.can_start, sniff.c
 
 **Gotchas:**
 
-- The blocking `sniff.can` uses the CAN protocol engine (claims it exclusively). The async `sniff.can_start` uses observe-mode DigitalIn and also captures this device's own CAN sends. `can.receive` returns nothing after a sniff: call `can.configure` again first.
+- The blocking `sniff.can` uses the CAN protocol engine (claims it exclusively). The async `sniff.can_start` uses observe-mode DigitalIn and also captures this device's own CAN sends. `can.receive` is refused until the sniff is stopped, and frames that arrived meanwhile are only in the sniff.
 - For a live bus with a real transceiver, ensure the AD3 RX pin is connected to the transceiver's RXD output, not directly to CANH or CANL.
