@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dwf-mcp"
-version = "0.4.0"
+version = "0.5.0"
 description = "MCP server for Digilent Analog Discovery and WaveForms instruments: scope, AWG, logic analyzer, Bode, impedance, and protocol tools"
 readme = "README.md"
 license = "MIT"
@@ -35,9 +35,13 @@ dev = [
 [project.urls]
 Repository = "https://github.com/best-effort-labs/dwf-mcp"
 Issues = "https://github.com/best-effort-labs/dwf-mcp/issues"
+Changelog = "https://github.com/best-effort-labs/dwf-mcp/blob/main/CHANGELOG.md"
 
 [project.scripts]
 dwf-mcp = "dwf_mcp.server:main"
+
+[tool.hatch.build.targets.sdist]
+exclude = [".github", "diag_uart.py"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dwf_mcp"]
@@ -64,7 +68,8 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.mypy]
 strict = true
 
-# pydwf ships no type stubs / py.typed marker — don't flag its imports as untyped.
+# Neither ships complete types, and pyarrow's differ between versions: treat both as Any.
 [[tool.mypy.overrides]]
-module = "pydwf.*"
+module = ["pydwf.*", "pyarrow.*"]
 ignore_missing_imports = true
+follow_imports = "skip"

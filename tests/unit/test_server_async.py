@@ -508,3 +508,20 @@ async def test_open_unknown_device_config_is_clean_error(tmp_path) -> None:
     assert "error" in res, res
     assert res["error"]["type"] != "DwfDeviceLost"
     assert not app.device.is_open
+
+
+async def test_failed_open_reports_the_real_reason(tmp_path, monkeypatch) -> None:
+    """The backend starts without WaveForms installed, and open says what is missing."""
+    from pydwf import PyDwfError
+
+    from dwf_mcp.server import build_app
+
+    def missing() -> None:
+        raise PyDwfError("Unable to open DWF library.") from OSError("wrong architecture")
+
+    monkeypatch.setattr("dwf_mcp.backends.pydwf_backend.DwfLibrary", missing)
+    app = build_app(backend_name="pydwf", workspace=str(tmp_path))
+    result = await app.call_tool("waveforms.open", {})
+    assert result["error"]["type"] == "DwfBackendError"
+    assert "Install WaveForms" in result["error"]["message"]
+    assert "wrong architecture" in result["error"]["message"]
